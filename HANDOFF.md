@@ -30,7 +30,8 @@ Pystructor содержит две версии конструктора:
 - `site/index.html` — стартовая страница и адаптивный интерфейс браузерного конструктора.
 - `site/styles.css` — оформление desktop/mobile и раскладка для iPhone.
 - `site/app.js` — логика сайта: создание/импорт документов, холст с pointer/touch drag, свойства, история браузера, сохранение/экспорт и генератор Python-кода.
-- `site/README.md` — запуск веб-версии и заметки о локальном хранении.
+- `site/README.md` — запуск веб-версии, локальное хранение и инструкции GitHub Pages.
+- `.github/workflows/deploy-pages.yml` — GitHub Actions workflow, публикующий только содержимое `site/` на GitHub Pages.
 - `README.md` — описание проекта и запуск desktop/web.
 - `.gitignore` — игнорирование кэша Python и виртуальных окружений.
 - `HANDOFF.md` — этот документ.
@@ -64,7 +65,11 @@ python -m py_compile pystructor.py pystructor_core.py tests/test_pystructor_core
 python -m http.server 8000 --bind 0.0.0.0 --directory site
 ```
 
-Открыть `http://localhost:8000` на компьютере. Для iPhone в той же Wi-Fi сети открыть `http://IP-АДРЕС-КОМПЬЮТЕРА:8000` в Safari. Устройства должны видеть друг друга в локальной сети. В Arena live preview доступен через запущенный статический сервер; для постоянной публичной ссылки нужен статический хостинг.
+Открыть `http://localhost:8000` на компьютере. Для iPhone в той же Wi-Fi сети открыть `http://IP-АДРЕС-КОМПЬЮТЕРА:8000` в Safari. Устройства должны видеть друг друга в локальной сети. Arena live preview доступен через запущенный статический сервер.
+
+Для постоянной публичной ссылки добавлен `.github/workflows/deploy-pages.yml`: он загружает artifact только из `site/`, поэтому `site/index.html` становится главной страницей, а корневой README не публикуется. После слияния workflow нужно открыть **Settings → Pages → Build and deployment → Source** и выбрать **GitHub Actions**. Workflow запускается при обновлении `site/**` в `main` или вручную через `workflow_dispatch`.
+
+При последней проверке GitHub Pages репозитория всё ещё был настроен на legacy source `main` / `/`; настройка источника GitHub Actions остаётся обязательным шагом после слияния.
 
 Веб-версия поддерживает создание одиночного файла/проекта, локальные недавние документы (`localStorage` этого браузера), импорт/экспорт `.pystructor`/`.json`, элементы и drag, свойства, копирование и экспорт `.py`. На iOS кнопка сохранения использует системное меню «Поделиться», если браузер его поддерживает, чтобы файл можно было сохранить в Files.
 
