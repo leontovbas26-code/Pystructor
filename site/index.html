@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f6fa">
+  <meta name="description" content="Pystructor — визуальный конструктор интерфейсов с генерацией Python-кода.">
+  <title>Pystructor — веб-конструктор</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="homeView" class="home-view">
+    <header class="home-header">
+      <a class="brand" href="#home" aria-label="Pystructor — главная">
+        <span class="brand-mark">P</span>
+        <span class="brand-name">Pystructor</span>
+      </a>
+      <span class="eyebrow home-eyebrow">ВИЗУАЛЬНЫЙ КОНСТРУКТОР PYTHON</span>
+    </header>
+
+    <section class="home-hero" aria-labelledby="welcomeTitle">
+      <span class="hero-kicker"><span class="sparkle">✦</span> Python + constructor</span>
+      <h1 id="welcomeTitle">Собирайте интерфейсы.<br><span>Смотрите готовый код.</span></h1>
+      <p>Добавляйте кнопки и текст на холст, настраивайте цвета и открывайте результат в браузере — даже на iPhone.</p>
+    </section>
+
+    <section class="home-actions" aria-label="Начало работы">
+      <button id="homeNewButton" class="action-card action-card-primary" type="button">
+        <span class="action-icon">＋</span>
+        <span class="action-copy"><strong>Новый файл / проект</strong><small>Создать холст и начать конструировать</small></span>
+        <span class="action-arrow" aria-hidden="true">→</span>
+      </button>
+      <button id="homeOpenButton" class="action-card" type="button">
+        <span class="action-icon action-icon-light">↗</span>
+        <span class="action-copy"><strong>Открыть существующий</strong><small>Выбрать файл проекта с устройства</small></span>
+        <span class="action-arrow" aria-hidden="true">→</span>
+      </button>
+    </section>
+
+    <section class="recent-section" aria-labelledby="recentTitle">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">ВАШИ ДОКУМЕНТЫ</span>
+          <h2 id="recentTitle">Недавние файлы и проекты</h2>
+        </div>
+        <span class="muted recent-note">Сохранены в этом браузере</span>
+      </div>
+      <div id="recentList" class="recent-list"></div>
+      <p id="emptyRecent" class="empty-recent">Пока пусто. Создайте файл или откройте существующий проект.</p>
+    </section>
+
+    <footer class="home-footer">
+      <span>Pystructor Web · работает локально в браузере</span>
+      <span>Проектные файлы совместимы с настольным Pystructor</span>
+    </footer>
+  </main>
+
+  <main id="editorView" class="editor-view" hidden>
+    <header class="editor-header">
+      <div class="brand-group">
+        <a id="homeLink" class="brand" href="#home" aria-label="Вернуться на главную">
+          <span class="brand-mark brand-mark-small">P</span>
+          <span class="brand-name">Pystructor</span>
+        </a>
+        <span id="documentTitle" class="document-title"></span>
+      </div>
+
+      <nav class="view-switch" aria-label="Режим редактора">
+        <button id="constructorTab" class="view-tab is-active" type="button" aria-pressed="true">Конструктор</button>
+        <button id="codeTab" class="view-tab" type="button" aria-pressed="false">Код</button>
+      </nav>
+
+      <div class="header-actions">
+        <button id="openEditorButton" class="button button-quiet" type="button" title="Открыть файл проекта">Открыть</button>
+        <button id="saveButton" class="button button-primary" type="button"><span aria-hidden="true">↓</span> Сохранить</button>
+      </div>
+    </header>
+
+    <div id="projectTabs" class="project-tabs" hidden></div>
+
+    <section id="constructorView" class="workspace" aria-label="Визуальный конструктор">
+      <aside class="panel palette-panel">
+        <div class="panel-heading">
+          <span class="eyebrow">ПАЛИТРА</span>
+          <h2>Элементы</h2>
+        </div>
+        <button id="addButtonElement" class="palette-button" type="button"><span class="palette-plus">＋</span> Кнопка</button>
+        <button id="addTextElement" class="palette-button" type="button"><span class="palette-plus">＋</span> Текст</button>
+        <div class="panel-divider"></div>
+        <label class="field-label" for="canvasBackground">Фон холста</label>
+        <div class="color-control color-control-wide">
+          <input id="canvasBackground" type="color" value="#ffffff" aria-label="Цвет фона холста">
+          <span id="backgroundValue" class="color-value">#FFFFFF</span>
+        </div>
+        <div class="canvas-size"><span class="size-icon">▧</span> Макет 840 × 520</div>
+        <p class="panel-help">На телефоне сдвигайте холст вбок. Чтобы переместить элемент, перетащите его пальцем.</p>
+      </aside>
+
+      <section class="canvas-column">
+        <div class="canvas-heading">
+          <div>
+            <span class="eyebrow">РАБОЧАЯ ОБЛАСТЬ</span>
+            <h2>Предпросмотр интерфейса</h2>
+          </div>
+          <span class="canvas-hint"><span class="hint-dot"></span> Перетаскивайте элементы</span>
+        </div>
+        <div id="canvasViewport" class="canvas-viewport" aria-label="Холст, прокручиваемый по горизонтали">
+          <div id="canvasSurface" class="canvas-surface" aria-label="Холст приложения"></div>
+        </div>
+        <div class="mobile-canvas-tip"><span>↔</span> Проведите по холсту, чтобы посмотреть всю область</div>
+      </section>
+
+      <aside class="panel inspector-panel">
+        <div class="panel-heading">
+          <span class="eyebrow">СВОЙСТВА</span>
+          <h2 id="selectedTitle">Ничего не выбрано</h2>
+          <p id="selectedKind" class="muted selected-kind">Выберите элемент на холсте</p>
+        </div>
+
+        <fieldset id="elementProperties" class="properties-form" disabled>
+          <label class="field-label" for="elementText">Текст</label>
+          <input id="elementText" class="text-input" type="text" maxlength="2000" autocomplete="off" placeholder="Текст элемента">
+
+          <label class="field-label" for="elementFill">Заливка</label>
+          <div class="color-control">
+            <input id="elementFill" type="color" value="#6558d3" aria-label="Цвет заливки элемента">
+            <span id="fillValue" class="color-value">#6558D3</span>
+          </div>
+          <button id="clearFillButton" class="text-button clear-fill" type="button">Сделать прозрачной</button>
+
+          <label class="field-label" for="elementTextColor">Цвет текста</label>
+          <div class="color-control">
+            <input id="elementTextColor" type="color" value="#202638" aria-label="Цвет текста элемента">
+            <span id="textColorValue" class="color-value">#202638</span>
+          </div>
+
+          <div class="panel-divider properties-divider"></div>
+          <span class="field-label">Положение и размер</span>
+          <div class="number-grid">
+            <label class="number-field"><span>X</span><input id="elementX" type="number" min="0" max="816" step="1" inputmode="numeric"></label>
+            <label class="number-field"><span>Y</span><input id="elementY" type="number" min="0" max="496" step="1" inputmode="numeric"></label>
+          </div>
+          <label class="field-label font-label" for="elementFontSize">Размер шрифта</label>
+          <div class="font-size-control"><input id="elementFontSize" type="number" min="8" max="72" step="1" inputmode="numeric"><span>px</span></div>
+          <button id="deleteElementButton" class="button button-delete" type="button">Удалить элемент</button>
+        </fieldset>
+        <div id="noSelectionHint" class="no-selection-hint">
+          <span class="hint-icon">⌖</span>
+          <p>Нажмите на кнопку или текст на холсте, чтобы изменить его свойства.</p>
+        </div>
+        <p class="inspector-footer">Изменения сразу отражаются в сгенерированном коде.</p>
+      </aside>
+    </section>
+
+    <section id="codeView" class="code-view" hidden>
+      <div class="code-heading">
+        <div>
+          <span class="eyebrow">TKINTER · PYTHON</span>
+          <h2>Сгенерированный код</h2>
+          <p class="muted">Код соответствует активному файлу проекта.</p>
+        </div>
+        <div class="code-actions">
+          <button id="exportCodeButton" class="button button-quiet" type="button">Экспортировать .py</button>
+          <button id="copyCodeButton" class="button button-primary" type="button">Скопировать всё</button>
+        </div>
+      </div>
+      <div class="code-window">
+        <pre><code id="codeOutput"></code></pre>
+      </div>
+      <p class="code-footer">Настольный Pystructor сохраняет макет отдельно в файле .pystructor.</p>
+    </section>
+
+    <div id="statusMessage" class="status-message" role="status" aria-live="polite">Готово</div>
+  </main>
+
+  <input id="projectFileInput" class="visually-hidden" type="file" accept=".pystructor,.json,application/json">
+
+  <dialog id="createDialog" class="dialog">
+    <form id="createForm" class="dialog-card">
+      <button class="dialog-close" type="button" data-close-dialog="createDialog" aria-label="Закрыть">×</button>
+      <span class="eyebrow">НОВЫЙ ДОКУМЕНТ</span>
+      <h2>С чего начнём?</h2>
+      <p class="muted dialog-description">Создайте отдельный файл или проект с несколькими макетами.</p>
+      <div class="choice-row">
+        <label class="choice-card"><input type="radio" name="documentKind" value="file" checked><span><strong>Один файл</strong><small>Быстрый старт</small></span></label>
+        <label class="choice-card"><input type="radio" name="documentKind" value="project"><span><strong>Проект</strong><small>Несколько файлов</small></span></label>
+      </div>
+      <label id="projectNameRow" class="dialog-field" hidden>Название проекта<input id="projectNameInput" type="text" value="Мой проект" maxlength="120"></label>
+      <label class="dialog-field"><span id="fileNameLabel">Имя файла</span><input id="fileNameInput" type="text" value="main.py" maxlength="120" required></label>
+      <p id="createError" class="form-error" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" type="button" data-close-dialog="createDialog">Отмена</button>
+        <button class="button button-primary" type="submit">Создать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="addFileDialog" class="dialog">
+    <form id="addFileForm" class="dialog-card">
+      <button class="dialog-close" type="button" data-close-dialog="addFileDialog" aria-label="Закрыть">×</button>
+      <span class="eyebrow">ФАЙЛ ПРОЕКТА</span>
+      <h2>Добавить файл</h2>
+      <p class="muted dialog-description">Новый файл появится отдельной вкладкой с пустым холстом.</p>
+      <label class="dialog-field">Имя файла<input id="newFileNameInput" type="text" value="screen2.py" maxlength="120" required></label>
+      <p id="addFileError" class="form-error" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" type="button" data-close-dialog="addFileDialog">Отмена</button>
+        <button class="button button-primary" type="submit">Добавить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
