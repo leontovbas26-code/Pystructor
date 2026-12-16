@@ -37,6 +37,10 @@ python -m http.server 8000 --bind 0.0.0.0 --directory site
 
 Откройте `http://localhost:8000` на компьютере. Чтобы зайти с iPhone в той же Wi-Fi сети, откройте `http://АДРЕС-КОМПЬЮТЕРА:8000` в Safari. Подробнее — `site/README.md`.
 
+### Публикация через GitHub Pages
+
+Workflow `.github/workflows/deploy-pages.yml` публикует **только содержимое `site/`**, где `index.html` является главной страницей. После слияния workflow откройте в репозитории **Settings → Pages → Build and deployment → Source**, выберите **GitHub Actions** и дождитесь успешного запуска `Deploy Pystructor site to GitHub Pages` во вкладке **Actions**. Корневой `README.md` в Pages artifact не попадает.
+
 ## Проверки
 
 Тесты модели, формата проекта, истории, сохранения и генератора кода запускаются без графического окружения:
