@@ -81,6 +81,9 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Validate canvas and build Windows executable
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
         run: python -m pystructor_app.online_build --event-file "$env:GITHUB_EVENT_PATH" --output-dir "$env:RUNNER_TEMP\pystructor-online-build"
 
       - name: Upload executable artifact
