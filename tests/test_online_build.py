@@ -109,9 +109,11 @@ class OnlineBuildRequestTests(unittest.TestCase):
             output_dir = root / "build"
             event_path.write_text(json.dumps({"issue": {"body": body}}), encoding="utf-8")
 
-            def fake_pyinstaller(command, cwd, check):
+            def fake_pyinstaller(command, cwd, check, env):
                 self.assertTrue(check)
                 self.assertEqual(cwd, Path.cwd())
+                self.assertEqual(env["PYTHONUTF8"], "1")
+                self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
                 self.assertIsInstance(command, list)
                 self.assertIn("--name=Demo & Not A Command", command)
                 dist_dir = Path(command[command.index("--distpath") + 1])

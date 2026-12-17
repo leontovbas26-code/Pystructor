@@ -11,6 +11,7 @@ import argparse
 import base64
 import binascii
 import json
+import os
 import re
 import subprocess
 import sys
@@ -173,7 +174,13 @@ def build_from_issue_event(event_path: Path, output_dir: Path) -> Path:
         str(spec_dir),
         str(source_path),
     ]
-    subprocess.run(command, cwd=Path.cwd(), check=True)
+    build_environment = os.environ.copy()
+    # GitHub's Windows runner may use a legacy code page such as cp1252 for
+    # subprocess output. PyInstaller logs the Unicode application name and
+    # paths, so force UTF-8 to avoid a UnicodeEncodeError during the build.
+    build_environment["PYTHONUTF8"] = "1"
+    build_environment["PYTHONIOENCODING"] = "utf-8"
+    subprocess.run(command, cwd=Path.cwd(), check=True, env=build_environment)
 
     executable = dist_dir / f"{request.application_name}.exe"
     if not executable.is_file():
