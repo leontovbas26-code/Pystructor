@@ -112,6 +112,9 @@ const context = {
 const sourceApp = fs.readFileSync("site/app.js", "utf8");
 const htmlSource = fs.readFileSync("site/index.html", "utf8");
 const htmlIds = [...htmlSource.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+const appScript = htmlSource.match(/<script\b[^>]*\bsrc="([^"]+)"[^>]*><\/script>/i);
+assert.ok(appScript, "the page should load its browser app script");
+assert.match(appScript[1], /[?&]v=[^&]+/, "the app script URL should change when its cache version is bumped");
 assert.ok(htmlIds.length > 0, "the page should expose its DOM IDs");
 assert.equal(new Set(htmlIds).size, htmlIds.length, "the page must not contain duplicate element IDs");
 const referencedIds = [...sourceApp.matchAll(/\$\("([A-Za-z][A-Za-z0-9_-]*)"\)/g)].map((match) => match[1]);
@@ -145,6 +148,15 @@ const appSource = sourceApp + `
 `;
 vm.runInNewContext(appSource, context, { filename: "site/app.js" });
 const api = context.__testApi;
+for (const [id, eventName] of [
+  ["canvasSettingsButton", "click"],
+  ["canvasSettingsForm", "submit"],
+  ["buildExeOnlineButton", "click"],
+  ["onlineBuildForm", "submit"],
+  ["exportBuildScriptButton", "click"],
+]) {
+  assert.ok(api.element(id).listeners[eventName]?.length, `#${id} should have a ${eventName} handler`);
+}
 
 const legacy = api.normalizeProject({
   format: "pystructor",
@@ -173,6 +185,18 @@ project.files[0].elements.push({
 api.setProject(project);
 api.resetHistory();
 api.renderSurface();
+const clickBoundButton = (id) => {
+  const element = api.element(id);
+  for (const listener of element.listeners.click || []) listener({ currentTarget: element, target: element });
+};
+clickBoundButton("canvasSettingsButton");
+assert.equal(api.element("canvasSettingsDialog").modalOpen, true, "canvas settings button opens its dialog");
+api.element("canvasSettingsDialog").close();
+clickBoundButton("buildExeOnlineButton");
+assert.equal(api.element("onlineBuildDialog").modalOpen, true, "online build button opens its privacy confirmation");
+api.element("onlineBuildDialog").close();
+clickBoundButton("exportBuildScriptButton");
+assert.match(api.element("statusMessage").textContent, /screen\.bat/, "Windows .bat button initiates the file export");
 assert.equal(api.element("canvasSurface").style.aspectRatio, "960 / 540");
 assert.equal(api.element("canvasSizeLabel").textContent.includes("960 × 540"), true);
 assert.equal(api.serializedProject().files[0].width, 960);
