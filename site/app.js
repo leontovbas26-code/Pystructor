@@ -2,8 +2,24 @@
 
 const CANVAS_WIDTH = 840;
 const CANVAS_HEIGHT = 520;
+const MIN_CANVAS_DIMENSION = 240;
+const MAX_CANVAS_DIMENSION = 3840;
+const MAX_ELEMENT_COORDINATE = 100000;
+const CANVAS_PRESETS = {
+  "16:9": [960, 540],
+  "4:3": [800, 600],
+  "1:1": [800, 800],
+};
+const PYSTRUCTOR_METADATA_PREFIX = "# Pystructor-Document: ";
+const PYINSTALLER_VERSION = "6.22.3";
+const ONLINE_BUILD_ISSUE_URL = "https://github.com/leontovbas26-code/Pystructor/issues/new";
+const ONLINE_BUILD_MARKER = "<!-- pystructor-online-build:v1 -->";
+const MAX_ONLINE_BUILD_ELEMENTS = 200;
+const MAX_ONLINE_BUILD_JSON_BYTES = 256_000;
+const MAX_ONLINE_BUILD_ISSUE_URL_LENGTH = 7_500;
 const FORMAT_NAME = "pystructor";
 const FORMAT_VERSION = 1;
+const HISTORY_LIMIT = 100;
 const RECENT_KEY = "pystructor.web.recent.v1";
 const DEFAULT_BUTTON_FILL = "#6558D3";
 const DEFAULT_TEXT_COLOR = "#202638";
@@ -21,6 +37,11 @@ let activeView = "constructor";
 let selectedId = null;
 let dragState = null;
 let statusTimer = null;
+let undoHistory = [];
+let redoHistory = [];
+let currentHistorySnapshot = null;
+let lastHistoryGroup = null;
+let lastHistoryAt = 0;
 
 function makeId() {
   if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
@@ -48,6 +69,14 @@ function normalizeColor(value, fallback, label) {
   return color.toUpperCase();
 }
 
+function normalizeCanvasDimension(value, fallback, label) {
+  const dimension = Number(value ?? fallback);
+  if (!Number.isInteger(dimension) || dimension < MIN_CANVAS_DIMENSION || dimension > MAX_CANVAS_DIMENSION) {
+    throw new Error(`${label}: допустимо целое число от ${MIN_CANVAS_DIMENSION} до ${MAX_CANVAS_DIMENSION} px.`);
+  }
+  return dimension;
+}
+
 function normalizeProject(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Файл не содержит документ Pystructor.");
@@ -67,6 +96,8 @@ function normalizeProject(raw) {
     }
     const fileName = validateName(rawCanvas.name, "Имя файла");
     const background = normalizeColor(rawCanvas.background, "#FFFFFF", "Фон холста");
+    const width = normalizeCanvasDimension(rawCanvas.width, CANVAS_WIDTH, "Ширина холста");
+    const height = normalizeCanvasDimension(rawCanvas.height, CANVAS_HEIGHT, "Высота холста");
     if (!Array.isArray(rawCanvas.elements) || rawCanvas.elements.length > 1000) {
       throw new Error(`Файл «${fileName}» содержит неправильный список элементов.`);
     }
@@ -97,14 +128,14 @@ function normalizeProject(raw) {
         id,
         kind: rawElement.kind,
         text,
-        x: numberInRange(rawElement.x, 40, CANVAS_WIDTH, "Координата X"),
-        y: numberInRange(rawElement.y, 40, CANVAS_HEIGHT, "Координата Y"),
+        x: numberInRange(rawElement.x, 40, MAX_ELEMENT_COORDINATE, "Координата X"),
+        y: numberInRange(rawElement.y, 40, MAX_ELEMENT_COORDINATE, "Координата Y"),
         fill,
         text_color: normalizeColor(rawElement.text_color ?? rawElement.textColor, DEFAULT_TEXT_COLOR, "Цвет текста"),
         font_size: Math.round(fontSize),
       };
     });
-    return { name: fileName, background, elements };
+    return { name: fileName, background, width, height, elements };
   });
 
   const fileNames = files.map((file) => file.name.toLowerCase());
@@ -127,7 +158,13 @@ function normalizeProject(raw) {
 function createProject(kind, name, fileName) {
   const checkedFile = validateName(fileName, kind === "project" ? "Имя первого файла" : "Имя файла");
   const checkedName = validateName(name, kind === "project" ? "Название проекта" : "Имя файла");
-  const canvas = { name: checkedFile, background: "#FFFFFF", elements: [] };
+  const canvas = {
+    name: checkedFile,
+    background: "#FFFFFF",
+    width: CANVAS_WIDTH,
+    height: CANVAS_HEIGHT,
+    elements: [],
+  };
   return {
     format: FORMAT_NAME,
     version: FORMAT_VERSION,
@@ -149,6 +186,8 @@ function serializedProject(source = project) {
     files: source.files.map((canvas) => ({
       name: canvas.name,
       background: canvas.background,
+      width: canvas.width,
+      height: canvas.height,
       elements: canvas.elements.map((element) => ({
         id: element.id,
         kind: element.kind,
@@ -161,6 +200,78 @@ function serializedProject(source = project) {
       })),
     })),
   };
+}
+
+function historySnapshot(source = project) {
+  if (!source) return null;
+  return JSON.stringify({ ...serializedProject(source), localId: source.localId });
+}
+
+function updateHistoryButtons() {
+  const undoButton = $("undoButton");
+  const redoButton = $("redoButton");
+  if (undoButton) undoButton.disabled = undoHistory.length === 0;
+  if (redoButton) redoButton.disabled = redoHistory.length === 0;
+}
+
+function resetHistory() {
+  undoHistory = [];
+  redoHistory = [];
+  currentHistorySnapshot = historySnapshot();
+  lastHistoryGroup = null;
+  lastHistoryAt = 0;
+  updateHistoryButtons();
+}
+
+function recordHistoryState(group = null) {
+  if (!project) return;
+  const snapshot = historySnapshot();
+  if (snapshot === currentHistorySnapshot) return;
+  const now = Date.now();
+  const coalesce = group && group === lastHistoryGroup && now - lastHistoryAt <= 750;
+  if (!coalesce && currentHistorySnapshot !== null) {
+    undoHistory.push(currentHistorySnapshot);
+    if (undoHistory.length > HISTORY_LIMIT) undoHistory.shift();
+  }
+  redoHistory = [];
+  currentHistorySnapshot = snapshot;
+  lastHistoryGroup = group;
+  lastHistoryAt = now;
+  updateHistoryButtons();
+}
+
+function restoreHistorySnapshot(snapshot, message) {
+  if (!snapshot) return;
+  project = normalizeProject(JSON.parse(snapshot));
+  selectedId = null;
+  dragState = null;
+  renderFileTabs();
+  renderSurface();
+  syncInspector();
+  setView(activeView);
+  updateDocumentTitle();
+  updateRecent();
+  updateHistoryButtons();
+  showStatus(`${message} · черновик сохранён в этом браузере`);
+}
+
+function undoChange() {
+  if (!project || !currentHistorySnapshot || undoHistory.length === 0) return;
+  lastHistoryGroup = null;
+  lastHistoryAt = 0;
+  redoHistory.push(currentHistorySnapshot);
+  currentHistorySnapshot = undoHistory.pop();
+  restoreHistorySnapshot(currentHistorySnapshot, "Последнее действие отменено");
+}
+
+function redoChange() {
+  if (!project || !currentHistorySnapshot || redoHistory.length === 0) return;
+  lastHistoryGroup = null;
+  lastHistoryAt = 0;
+  undoHistory.push(currentHistorySnapshot);
+  if (undoHistory.length > HISTORY_LIMIT) undoHistory.shift();
+  currentHistorySnapshot = redoHistory.pop();
+  restoreHistorySnapshot(currentHistorySnapshot, "Последнее действие повторено");
 }
 
 function currentCanvas() {
@@ -212,12 +323,14 @@ function showHome() {
   homeView.hidden = false;
   project = null;
   selectedId = null;
+  resetHistory();
   renderRecent();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function openEditor(message = "Готово") {
   if (!project) return;
+  resetHistory();
   homeView.hidden = true;
   editorView.hidden = false;
   selectedId = null;
@@ -316,9 +429,7 @@ function renderFileTabs() {
       renderSurface();
       syncInspector();
       updateDocumentTitle();
-      updateRecent();
-      showStatus(`Открыт файл ${canvas.name}`);
-      if (activeView === "code") renderCode();
+      markChanged(`Открыт файл ${canvas.name}`);
     });
     tabs.append(button);
   }
@@ -348,19 +459,99 @@ function closeDialog(dialog) {
   else dialog.removeAttribute("open");
 }
 
+function findCanvasPreset(width, height) {
+  for (const [name, [presetWidth, presetHeight]] of Object.entries(CANVAS_PRESETS)) {
+    if ((width === presetWidth && height === presetHeight) || (width === presetHeight && height === presetWidth)) return name;
+  }
+  return "custom";
+}
+
+function syncCanvasSettingsControls() {
+  const width = Number($("canvasWidthInput").value);
+  const height = Number($("canvasHeightInput").value);
+  $("canvasRatioPreset").value = Number.isInteger(width) && Number.isInteger(height)
+    ? findCanvasPreset(width, height)
+    : "custom";
+  if (Number.isInteger(width) && Number.isInteger(height) && width !== height) {
+    $("canvasOrientation").value = width > height ? "landscape" : "portrait";
+  }
+}
+
+function openCanvasSettings() {
+  const canvas = currentCanvas();
+  if (!canvas) return;
+  $("canvasWidthInput").value = canvas.width;
+  $("canvasHeightInput").value = canvas.height;
+  syncCanvasSettingsControls();
+  $("canvasSettingsError").textContent = "";
+  openDialog($("canvasSettingsDialog"));
+  window.setTimeout(() => $("canvasWidthInput").focus(), 30);
+}
+
+function applyCanvasPreset() {
+  const preset = $("canvasRatioPreset").value;
+  if (!Object.prototype.hasOwnProperty.call(CANVAS_PRESETS, preset)) return;
+  let [width, height] = CANVAS_PRESETS[preset];
+  if ($("canvasOrientation").value === "portrait" && width > height) [width, height] = [height, width];
+  else if ($("canvasOrientation").value === "landscape" && height > width) [width, height] = [height, width];
+  $("canvasWidthInput").value = width;
+  $("canvasHeightInput").value = height;
+  syncCanvasSettingsControls();
+}
+
+function applyCanvasOrientation() {
+  let width = Number($("canvasWidthInput").value);
+  let height = Number($("canvasHeightInput").value);
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width === height) return;
+  if ($("canvasOrientation").value === "portrait" && width > height) [width, height] = [height, width];
+  else if ($("canvasOrientation").value === "landscape" && height > width) [width, height] = [height, width];
+  $("canvasWidthInput").value = width;
+  $("canvasHeightInput").value = height;
+  syncCanvasSettingsControls();
+}
+
+function applyCanvasSettings(event) {
+  event.preventDefault();
+  const width = Number($("canvasWidthInput").value);
+  const height = Number($("canvasHeightInput").value);
+  const error = $("canvasSettingsError");
+  if (!Number.isInteger(width) || width < MIN_CANVAS_DIMENSION || width > MAX_CANVAS_DIMENSION) {
+    error.textContent = `Ширина должна быть целым числом от ${MIN_CANVAS_DIMENSION} до ${MAX_CANVAS_DIMENSION} px.`;
+    return;
+  }
+  if (!Number.isInteger(height) || height < MIN_CANVAS_DIMENSION || height > MAX_CANVAS_DIMENSION) {
+    error.textContent = `Высота должна быть целым числом от ${MIN_CANVAS_DIMENSION} до ${MAX_CANVAS_DIMENSION} px.`;
+    return;
+  }
+  const canvas = currentCanvas();
+  if (!canvas) return;
+  const changed = canvas.width !== width || canvas.height !== height;
+  canvas.width = width;
+  canvas.height = height;
+  closeDialog($("canvasSettingsDialog"));
+  if (!changed) return;
+  renderSurface();
+  syncInspector();
+  markChanged(`Размер макета изменён: ${width} × ${height} px`);
+}
+
 function updateCanvasItemPosition(node, element) {
-  node.style.left = `${(element.x / CANVAS_WIDTH) * 100}%`;
-  node.style.top = `${(element.y / CANVAS_HEIGHT) * 100}%`;
+  const canvas = currentCanvas();
+  if (!canvas) return;
+  node.style.left = `${(element.x / canvas.width) * 100}%`;
+  node.style.top = `${(element.y / canvas.height) * 100}%`;
 }
 
 function applyCanvasItemStyles(node, element) {
   const canvas = currentCanvas();
-  const scale = (canvasSurface.clientWidth || CANVAS_WIDTH) / CANVAS_WIDTH;
-  node.style.fontSize = `${Math.max(11, element.font_size * scale)}px`;
+  if (!canvas) return;
+  const previewWidth = canvasSurface.clientWidth || Math.min(840, canvas.width);
+  const scale = previewWidth / canvas.width;
+  node.style.fontSize = `${Math.max(5, element.font_size * scale)}px`;
   node.style.color = element.text_color;
   node.style.backgroundColor = element.fill || canvas.background;
   if (element.kind === "button") {
-    node.style.padding = `${Math.max(6, 9 * scale)}px ${Math.max(10, 16 * scale)}px`;
+    node.style.padding = `${Math.max(2, 9 * scale)}px ${Math.max(4, 16 * scale)}px`;
   } else {
     node.style.padding = `${Math.max(1, 2 * scale)}px`;
   }
@@ -373,8 +564,13 @@ function renderSurface() {
   if (!canvas) return;
   canvasSurface.replaceChildren();
   canvasSurface.style.backgroundColor = canvas.background;
+  canvasSurface.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
+  canvasSurface.setAttribute("aria-label", `Холст ${canvas.width} на ${canvas.height} пикселей`);
   $("canvasBackground").value = canvas.background;
   $("backgroundValue").textContent = canvas.background;
+  $("canvasSizeLabel").textContent = `Макет ${canvas.width} × ${canvas.height} px · масштабируется только предпросмотр`;
+  $("elementX").max = String(Math.max(0, canvas.width - 24));
+  $("elementY").max = String(Math.max(0, canvas.height - 24));
 
   if (canvas.elements.length === 0) {
     const empty = document.createElement("div");
@@ -452,7 +648,9 @@ function beginDrag(event, node) {
   if (!element) return;
   event.preventDefault();
   selectElement(element.id);
-  const scale = (canvasSurface.clientWidth || CANVAS_WIDTH) / CANVAS_WIDTH;
+  const canvas = currentCanvas();
+  const scaleX = (canvasSurface.clientWidth || Math.min(840, canvas.width)) / canvas.width;
+  const scaleY = (canvasSurface.clientHeight || canvas.height) / canvas.height;
   dragState = {
     id: element.id,
     pointerId: event.pointerId,
@@ -460,7 +658,8 @@ function beginDrag(event, node) {
     startY: event.clientY,
     originalX: element.x,
     originalY: element.y,
-    scale,
+    scaleX,
+    scaleY,
     moved: false,
     node,
   };
@@ -473,10 +672,11 @@ function moveDrag(event) {
   event.preventDefault();
   const element = currentCanvas()?.elements.find((item) => item.id === dragState.id);
   if (!element) return;
-  const dx = (event.clientX - dragState.startX) / dragState.scale;
-  const dy = (event.clientY - dragState.startY) / dragState.scale;
-  const nextX = Math.max(0, Math.min(CANVAS_WIDTH - 24, Math.round(dragState.originalX + dx)));
-  const nextY = Math.max(0, Math.min(CANVAS_HEIGHT - 24, Math.round(dragState.originalY + dy)));
+  const dx = (event.clientX - dragState.startX) / dragState.scaleX;
+  const dy = (event.clientY - dragState.startY) / dragState.scaleY;
+  const canvas = currentCanvas();
+  const nextX = Math.max(0, Math.min(canvas.width - 24, Math.round(dragState.originalX + dx)));
+  const nextY = Math.max(0, Math.min(canvas.height - 24, Math.round(dragState.originalY + dy)));
   if (nextX !== element.x || nextY !== element.y) dragState.moved = true;
   element.x = nextX;
   element.y = nextY;
@@ -501,8 +701,10 @@ function findCanvasNode(id) {
   return [...canvasSurface.querySelectorAll(".canvas-item")].find((node) => node.dataset.id === id) || null;
 }
 
-function markChanged(message) {
+function markChanged(message, historyGroup = null) {
+  recordHistoryState(historyGroup);
   updateRecent();
+  if (activeView === "code") renderCode();
   showStatus(`${message} · черновик сохранён в этом браузере`);
 }
 
@@ -536,7 +738,7 @@ function updateTextProperty() {
   $("selectedTitle").textContent = element.text || "Без названия";
   const node = findCanvasNode(element.id);
   if (node) node.textContent = element.text;
-  markChanged("Изменён текст элемента");
+  markChanged("Изменён текст элемента", `text:${element.id}`);
 }
 
 function updateColorProperty(key, value, label) {
@@ -547,7 +749,7 @@ function updateColorProperty(key, value, label) {
   if (node) applyCanvasItemStyles(node, element);
   if (key === "fill") $("fillValue").textContent = element.fill || "ПРОЗРАЧНО";
   if (key === "text_color") $("textColorValue").textContent = element.text_color;
-  markChanged(label);
+  markChanged(label, `color:${element.id}:${key}`);
 }
 
 function updateNumericProperty(key, inputId, minimum, maximum, label) {
@@ -599,20 +801,67 @@ function pythonString(value) {
   return `${result}'`;
 }
 
+function encodeBase64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function generatedPythonDocument(canvas) {
+  const source = serializedProject();
+  const savedCanvas = source.files.find((file) => file.name === canvas.name);
+  return {
+    format: FORMAT_NAME,
+    version: FORMAT_VERSION,
+    kind: "file",
+    name: canvas.name,
+    active_file: canvas.name,
+    files: [savedCanvas],
+  };
+}
+
+function decodeBase64Utf8(encoded) {
+  const binary = atob(encoded);
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+function parseImportedProjectText(filename, text) {
+  if (/\.py$/i.test(filename)) {
+    const metadataLine = text.split(/\r?\n/).find((entry) => entry.startsWith(PYSTRUCTOR_METADATA_PREFIX));
+    if (!metadataLine) {
+      throw new Error("В этом Python-файле нет метаданных Pystructor. Импортировать как макет можно только .py, экспортированные из Pystructor; произвольный код не преобразуется.");
+    }
+    const encoded = metadataLine.slice(PYSTRUCTOR_METADATA_PREFIX.length).trim();
+    if (!encoded || encoded.length > 12_000_000) throw new Error("Метаданные Pystructor в Python-файле пусты или слишком велики.");
+    try {
+      return JSON.parse(decodeBase64Utf8(encoded));
+    } catch (error) {
+      throw new Error(`Не удалось прочитать метаданные Pystructor из Python-файла: ${error.message}`);
+    }
+  }
+  return JSON.parse(text);
+}
+
 function generatePython() {
   const canvas = currentCanvas();
   if (!canvas) return "";
   const title = project.kind === "project" ? project.name : canvas.name;
+  const metadata = encodeBase64Utf8(JSON.stringify(generatedPythonDocument(canvas)));
   const lines = [
+    `${PYSTRUCTOR_METADATA_PREFIX}${metadata}`,
     "import tkinter as tk",
     "",
     "",
     "def main() -> None:",
     "    root = tk.Tk()",
     `    root.title(${pythonString(title)})`,
-    `    root.geometry(${pythonString(`${CANVAS_WIDTH}x${CANVAS_HEIGHT}`)})`,
+    `    root.geometry(${pythonString(`${canvas.width}x${canvas.height}`)})`,
     `    root.configure(bg=${pythonString(canvas.background)})`,
-    "    root.minsize(480, 320)",
+    `    root.minsize(${Math.min(480, canvas.width)}, ${Math.min(320, canvas.height)})`,
     "    root.resizable(True, True)",
     "",
   ];
@@ -685,7 +934,11 @@ async function copyCode() {
 }
 
 function safeFileStem(value) {
-  return String(value).replace(/[<>:"/\\|?*\x00-\x1F]/g, "-").replace(/[. ]+$/g, "").trim() || "pystructor";
+  return String(value)
+    .replace(/[<>:"/\\|?*%&^!()\x00-\x1F]/g, "-")
+    .replace(/[^\p{L}\p{N}_. -]/gu, "-")
+    .replace(/[. ]+$/g, "")
+    .trim() || "pystructor";
 }
 
 async function exportFile(filename, content, mimeType) {
@@ -728,6 +981,168 @@ function exportPythonFile() {
   exportFile(filename, generatePython(), "text/x-python;charset=utf-8");
 }
 
+function generateWindowsBuildScript(pythonFilename, appName) {
+  const batchSafe = /^[\p{L}\p{N}_. -]{1,120}$/u;
+  if (!pythonFilename.endsWith(".py") || !batchSafe.test(pythonFilename) || !batchSafe.test(appName)) {
+    throw new Error("Для .bat допустимы только буквы, цифры, пробелы, точки, дефисы и подчёркивания в имени .py и приложения.");
+  }
+  return [
+    "@echo off",
+    "setlocal",
+    "chcp 65001 >nul",
+    'cd /d "%~dp0"',
+    "where py >nul 2>nul",
+    "if errorlevel 1 (",
+    '  set "PYTHON=python"',
+    ") else (",
+    '  set "PYTHON=py"',
+    ")",
+    "%PYTHON% -m PyInstaller --version >nul 2>nul",
+    "if errorlevel 1 (",
+    "  echo PyInstaller is required to build this Windows executable.",
+    `  echo Install it with: %PYTHON% -m pip install PyInstaller==${PYINSTALLER_VERSION}`,
+    "  pause",
+    "  exit /b 1",
+    ")",
+    `%PYTHON% -m PyInstaller --noconfirm --clean --onefile --windowed "--name=${appName}" "${pythonFilename}"`,
+    "if errorlevel 1 (",
+    "  echo Build failed. Read the error above.",
+    "  pause",
+    "  exit /b 1",
+    ")",
+    `echo Build complete: dist\\${appName}.exe`,
+    "pause",
+    "",
+  ].join("\r\n");
+}
+
+function exportWindowsBuildScript() {
+  if (!project) return;
+  const canvas = currentCanvas();
+  const stem = safeFileStem(canvas.name.replace(/\.py$/i, ""));
+  const pythonFilename = `${stem}.py`;
+  const batchFilename = `${stem}.bat`;
+  try {
+    const script = generateWindowsBuildScript(pythonFilename, stem);
+    exportFile(batchFilename, script, "text/plain;charset=utf-8");
+    showStatus(`Скачан ${batchFilename}. Скачайте рядом ${pythonFilename} и запустите .bat на Windows с PyInstaller.`);
+  } catch (error) {
+    showStatus(error.message);
+  }
+}
+
+function base64UrlFromBytes(bytes) {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function onlineBuildPayload() {
+  if (!project) throw new Error("Сначала откройте или создайте макет.");
+  const canvas = currentCanvas();
+  if (!canvas) throw new Error("Не удалось найти активный холст.");
+  if (canvas.elements.length > MAX_ONLINE_BUILD_ELEMENTS) {
+    throw new Error(`Онлайн-сборка поддерживает до ${MAX_ONLINE_BUILD_ELEMENTS} элементов на одном холсте. Для более крупных макетов скачайте .py + .bat и соберите локально.`);
+  }
+
+  const applicationSourceName = project.kind === "project"
+    ? project.name
+    : canvas.name.replace(/\.py$/i, "");
+  const applicationName = validateName(safeFileStem(applicationSourceName), "Имя приложения");
+  const windowTitle = validateName(project.kind === "project" ? project.name : canvas.name, "Заголовок окна");
+  return {
+    protocol: "pystructor-online-build",
+    version: 1,
+    application_name: applicationName,
+    window_title: windowTitle,
+    canvas: generatedPythonDocument(canvas).files[0],
+  };
+}
+
+async function encodeOnlineBuildPayload(payload) {
+  const plainBytes = new TextEncoder().encode(JSON.stringify(payload));
+  if (plainBytes.byteLength > MAX_ONLINE_BUILD_JSON_BYTES) {
+    throw new Error("Макет слишком велик для онлайн-сборки. Используйте экспорт .py + Windows .bat для локальной сборки.");
+  }
+
+  let codec = "raw";
+  let bytes = plainBytes;
+  if (typeof CompressionStream === "function") {
+    try {
+      const compressedStream = new Blob([plainBytes]).stream().pipeThrough(new CompressionStream("gzip"));
+      const compressedBytes = new Uint8Array(await new Response(compressedStream).arrayBuffer());
+      if (compressedBytes.byteLength < plainBytes.byteLength) {
+        codec = "gzip";
+        bytes = compressedBytes;
+      }
+    } catch {
+      // Older browsers may expose CompressionStream without gzip support; raw JSON remains valid.
+    }
+  }
+
+  return { codec, encoded: base64UrlFromBytes(bytes) };
+}
+
+async function createOnlineBuildIssueUrl() {
+  const payload = onlineBuildPayload();
+  const { codec, encoded } = await encodeOnlineBuildPayload(payload);
+  const body = [
+    "## Pystructor · онлайн-сборка Windows EXE",
+    "",
+    "Сборка запускается на Windows runner GitHub Actions. После завершения ссылка на EXE появится в комментарии к этой заявке.",
+    "",
+    "**Внимание:** issue публичная. Данные холста, включая текст элементов, будут видны в GitHub. Не отправляйте конфиденциальные сведения.",
+    "",
+    ONLINE_BUILD_MARKER,
+    `<!-- pystructor-online-build-payload:v1:${codec}:${encoded} -->`,
+    "",
+  ].join("\n");
+  const issueUrl = new URL(ONLINE_BUILD_ISSUE_URL);
+  issueUrl.searchParams.set("title", `[Pystructor Build] ${payload.application_name}`);
+  issueUrl.searchParams.set("body", body);
+  if (issueUrl.href.length > MAX_ONLINE_BUILD_ISSUE_URL_LENGTH) {
+    throw new Error("Макет не помещается в форму GitHub для онлайн-сборки. Уменьшите число элементов или используйте локальную сборку .py + .bat.");
+  }
+  return issueUrl;
+}
+
+function openOnlineBuildDialog() {
+  if (!project) return;
+  try {
+    onlineBuildPayload();
+    openDialog($("onlineBuildDialog"));
+  } catch (error) {
+    showStatus(error.message || "Этот макет нельзя собрать онлайн", 5000);
+  }
+}
+
+async function startOnlineBuild(event) {
+  event.preventDefault();
+  const submitButton = event.currentTarget.querySelector('button[type="submit"]');
+  if (submitButton) submitButton.disabled = true;
+  let buildTab = null;
+  try {
+    // Open synchronously from the user's confirmation click so mobile browsers do not block the tab.
+    buildTab = window.open("about:blank", "_blank");
+    if (!buildTab) throw new Error("Браузер заблокировал новую вкладку. Разрешите всплывающие окна для запуска онлайн-сборки.");
+    buildTab.opener = null;
+    if (buildTab.document?.body) {
+      buildTab.document.title = "Подготовка заявки Pystructor";
+      buildTab.document.body.textContent = "Подготавливаем публичную заявку GitHub для Windows-сборки…";
+    }
+    const issueUrl = await createOnlineBuildIssueUrl();
+    buildTab.location.href = issueUrl.href;
+    closeDialog($("onlineBuildDialog"));
+    showStatus("Проверьте и отправьте публичную заявку GitHub. Ссылка на EXE появится в комментарии после сборки.", 6000);
+  } catch (error) {
+    buildTab?.close?.();
+    if (submitButton) submitButton.disabled = false;
+    showStatus(error.message || "Не удалось подготовить онлайн-сборку", 5000);
+  }
+}
+
 function openProjectPicker() {
   projectPicker.value = "";
   projectPicker.click();
@@ -750,15 +1165,22 @@ function renderEditorAfterFileChange(message) {
   syncInspector();
   updateDocumentTitle();
   if (activeView === "code") renderCode();
-  updateRecent();
-  showStatus(message);
+  markChanged(message);
 }
 
 function bindEvents() {
   $("homeNewButton").addEventListener("click", openCreateDialog);
   $("homeOpenButton").addEventListener("click", openProjectPicker);
   $("openEditorButton").addEventListener("click", openProjectPicker);
+  $("undoButton").addEventListener("click", undoChange);
+  $("redoButton").addEventListener("click", redoChange);
   $("saveButton").addEventListener("click", saveProject);
+  $("canvasSettingsButton").addEventListener("click", openCanvasSettings);
+  $("canvasSettingsForm").addEventListener("submit", applyCanvasSettings);
+  $("canvasRatioPreset").addEventListener("change", applyCanvasPreset);
+  $("canvasOrientation").addEventListener("change", applyCanvasOrientation);
+  $("canvasWidthInput").addEventListener("input", syncCanvasSettingsControls);
+  $("canvasHeightInput").addEventListener("input", syncCanvasSettingsControls);
   $("homeLink").addEventListener("click", (event) => { event.preventDefault(); showHome(); });
   $("constructorTab").addEventListener("click", () => setView("constructor"));
   $("codeTab").addEventListener("click", () => setView("code"));
@@ -774,7 +1196,7 @@ function bindEvents() {
       const node = findCanvasNode(selectedId);
       if (node) node.style.backgroundColor = canvas.background;
     }
-    markChanged("Изменён фон холста");
+    markChanged("Изменён фон холста", `background:${canvas.name}`);
   });
   $("elementText").addEventListener("input", updateTextProperty);
   $("elementFill").addEventListener("input", (event) => updateColorProperty("fill", event.target.value, "Изменена заливка"));
@@ -788,12 +1210,15 @@ function bindEvents() {
     syncInspector();
     markChanged("Заливка текста прозрачная");
   });
-  $("elementX").addEventListener("change", () => updateNumericProperty("x", "elementX", 0, CANVAS_WIDTH - 24, "Изменена координата X"));
-  $("elementY").addEventListener("change", () => updateNumericProperty("y", "elementY", 0, CANVAS_HEIGHT - 24, "Изменена координата Y"));
+  $("elementX").addEventListener("change", () => updateNumericProperty("x", "elementX", 0, Math.max(0, currentCanvas().width - 24), "Изменена координата X"));
+  $("elementY").addEventListener("change", () => updateNumericProperty("y", "elementY", 0, Math.max(0, currentCanvas().height - 24), "Изменена координата Y"));
   $("elementFontSize").addEventListener("change", () => updateNumericProperty("font_size", "elementFontSize", 8, 72, "Изменён размер шрифта"));
   $("deleteElementButton").addEventListener("click", deleteSelectedElement);
   $("copyCodeButton").addEventListener("click", copyCode);
   $("exportCodeButton").addEventListener("click", exportPythonFile);
+  $("exportBuildScriptButton").addEventListener("click", exportWindowsBuildScript);
+  $("buildExeOnlineButton").addEventListener("click", openOnlineBuildDialog);
+  $("onlineBuildForm").addEventListener("submit", startOnlineBuild);
   canvasSurface.addEventListener("click", (event) => {
     if (event.target === canvasSurface || event.target.classList.contains("canvas-empty")) selectElement(null);
   });
@@ -801,7 +1226,7 @@ function bindEvents() {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const raw = JSON.parse(await file.text());
+      const raw = parseImportedProjectText(file.name, await file.text());
       project = normalizeProject(raw);
       project.localId = makeId();
       openEditor(`Открыт файл ${file.name}`);
@@ -842,7 +1267,13 @@ function bindEvents() {
       if (project.files.some((canvas) => canvas.name.toLowerCase() === name.toLowerCase())) {
         throw new Error(`Файл «${name}» уже есть в проекте.`);
       }
-      const canvas = { name, background: "#FFFFFF", elements: [] };
+      const canvas = {
+        name,
+        background: "#FFFFFF",
+        width: CANVAS_WIDTH,
+        height: CANVAS_HEIGHT,
+        elements: [],
+      };
       project.files.push(canvas);
       project.active_file = canvas.name;
       selectedId = null;

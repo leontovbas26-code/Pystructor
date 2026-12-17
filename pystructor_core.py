@@ -6,6 +6,7 @@ format and generated-code logic can be tested without a display server.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -19,11 +20,22 @@ FORMAT_NAME = "pystructor"
 FORMAT_VERSION = 1
 CANVAS_WIDTH = 840
 CANVAS_HEIGHT = 520
+MIN_CANVAS_DIMENSION = 240
+MAX_CANVAS_DIMENSION = 3840
+MAX_ELEMENT_COORDINATE = 100000
 DEFAULT_CANVAS_BACKGROUND = "#FFFFFF"
+CANVAS_PRESETS = {
+    "16:9": (960, 540),
+    "4:3": (800, 600),
+    "1:1": (800, 800),
+}
+PYSTRUCTOR_METADATA_PREFIX = "# Pystructor-Document: "
+PYINSTALLER_VERSION = "6.22.3"
 DEFAULT_BUTTON_BACKGROUND = "#6558D3"
 DEFAULT_TEXT_COLOR = "#202638"
 
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_WINDOWS_BATCH_NAME_RE = re.compile(r"^[\w .-]{1,120}$", re.UNICODE)
 
 
 class ProjectFormatError(ValueError):
@@ -93,8 +105,8 @@ class Element:
             raise ValueError("element text must be a string")
         if len(self.text) > 2000:
             raise ValueError("element text must be 2000 characters or fewer")
-        self.x = _as_int(self.x, "x", 0, 100000)
-        self.y = _as_int(self.y, "y", 0, 100000)
+        self.x = _as_int(self.x, "x", 0, MAX_ELEMENT_COORDINATE)
+        self.y = _as_int(self.y, "y", 0, MAX_ELEMENT_COORDINATE)
         self.font_size = _as_int(self.font_size, "font_size", 8, 72)
         self.text_color = validate_color(self.text_color, "text_color")
         if self.fill is None:
@@ -143,10 +155,14 @@ class CanvasDocument:
     name: str
     background: str = DEFAULT_CANVAS_BACKGROUND
     elements: list[Element] = field(default_factory=list)
+    width: int = CANVAS_WIDTH
+    height: int = CANVAS_HEIGHT
 
     def __post_init__(self) -> None:
         self.name = validate_name(self.name, "file name")
         self.background = validate_color(self.background, "canvas background")
+        self.width = _as_int(self.width, "canvas width", MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION)
+        self.height = _as_int(self.height, "canvas height", MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION)
         if not isinstance(self.elements, list):
             raise ValueError("elements must be a list")
         if len(self.elements) > 1000:
@@ -158,6 +174,13 @@ class CanvasDocument:
             if element.id in ids:
                 raise ValueError(f"duplicate element id: {element.id}")
             ids.add(element.id)
+
+    def resize(self, width: int, height: int) -> None:
+        """Set canvas dimensions without moving existing elements."""
+        new_width = _as_int(width, "canvas width", MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION)
+        new_height = _as_int(height, "canvas height", MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION)
+        self.width = new_width
+        self.height = new_height
 
     def add_element(self, kind: str, text: str | None = None) -> Element:
         if len(self.elements) >= 1000:
@@ -206,6 +229,8 @@ class CanvasDocument:
         return {
             "name": self.name,
             "background": self.background,
+            "width": self.width,
+            "height": self.height,
             "elements": [element.to_dict() for element in self.elements],
         }
 
@@ -220,6 +245,8 @@ class CanvasDocument:
             name=data.get("name", "main.py"),
             background=data.get("background", DEFAULT_CANVAS_BACKGROUND),
             elements=[Element.from_dict(item) for item in raw_elements],
+            width=data.get("width", CANVAS_WIDTH),
+            height=data.get("height", CANVAS_HEIGHT),
         )
 
 
@@ -328,19 +355,195 @@ class Project:
             raise ProjectFormatError(f"The Pystructor project is invalid: {exc}") from exc
 
 
+class ProjectHistory:
+    """Bounded undo/redo history of serialized project snapshots."""
+
+    def __init__(self, limit: int = 100) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("history limit must be a positive integer")
+        self.limit = limit
+        self._undo: list[dict[str, Any]] = []
+        self._redo: list[dict[str, Any]] = []
+        self._current: dict[str, Any] | None = None
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def reset(self, project: Project) -> None:
+        """Start a fresh history at the supplied project state."""
+        self._undo.clear()
+        self._redo.clear()
+        self._current = project.to_dict()
+
+    def record(self, project: Project) -> bool:
+        """Record a changed project state, returning whether it was new."""
+        snapshot = project.to_dict()
+        if self._current is None:
+            self._current = snapshot
+            return False
+        if snapshot == self._current:
+            return False
+
+        self._undo.append(self._current)
+        if len(self._undo) > self.limit:
+            del self._undo[0]
+        self._redo.clear()
+        self._current = snapshot
+        return True
+
+    def undo(self) -> Project | None:
+        """Return the previous project state, or None when history is empty."""
+        if not self._undo or self._current is None:
+            return None
+        self._redo.append(self._current)
+        self._current = self._undo.pop()
+        return Project.from_dict(self._current)
+
+    def redo(self) -> Project | None:
+        """Return the next project state, or None when redo history is empty."""
+        if not self._redo or self._current is None:
+            return None
+        self._undo.append(self._current)
+        if len(self._undo) > self.limit:
+            del self._undo[0]
+        self._current = self._redo.pop()
+        return Project.from_dict(self._current)
+
+
+def _generated_python_metadata(canvas: CanvasDocument) -> str:
+    document = {
+        "format": FORMAT_NAME,
+        "version": FORMAT_VERSION,
+        "kind": "file",
+        "name": canvas.name,
+        "active_file": canvas.name,
+        "files": [canvas.to_dict()],
+    }
+    encoded = base64.b64encode(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return encoded.decode("ascii")
+
+
+def import_generated_python(source: str) -> Project:
+    """Restore a visual document only from Python generated by Pystructor."""
+    if not isinstance(source, str):
+        raise ValueError("Python source must be text")
+    for line in source.splitlines():
+        if line.startswith(PYSTRUCTOR_METADATA_PREFIX):
+            encoded = line[len(PYSTRUCTOR_METADATA_PREFIX):].strip()
+            if not encoded or len(encoded) > 12_000_000:
+                raise ProjectFormatError("The Pystructor metadata in this Python file is invalid or too large.")
+            try:
+                payload = base64.b64decode(encoded, validate=True)
+                data = json.loads(payload.decode("utf-8"))
+                return Project.from_dict(data)
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ProjectFormatError("Could not read the Pystructor metadata from this Python file.") from exc
+    raise ProjectFormatError(
+        "This Python file has no Pystructor metadata. Only Python files exported by Pystructor can be imported as editable layouts."
+    )
+
+
+def load_generated_python(path: str | os.PathLike[str]) -> Project:
+    """Read and restore a Pystructor-generated .py file without executing it."""
+    return import_generated_python(Path(path).expanduser().read_text(encoding="utf-8"))
+
+
+def generate_windows_build_script(python_filename: str, app_name: str | None = None) -> str:
+    """Create an optional Windows batch file for packaging a generated app with PyInstaller."""
+    filename_path = Path(python_filename)
+    if filename_path.name != python_filename or filename_path.suffix.lower() != ".py":
+        raise ValueError("The build script requires a local .py filename")
+    safe_name = validate_name(app_name or filename_path.stem, "application name")
+    if not _WINDOWS_BATCH_NAME_RE.fullmatch(python_filename) or not _WINDOWS_BATCH_NAME_RE.fullmatch(safe_name):
+        raise ValueError("Batch build names may contain only letters, digits, spaces, dots, underscores, and hyphens")
+    return "\r\n".join(
+        [
+            "@echo off",
+            "setlocal",
+            "chcp 65001 >nul",
+            'cd /d "%~dp0"',
+            "where py >nul 2>nul",
+            "if errorlevel 1 (",
+            '  set "PYTHON=python"',
+            ") else (",
+            '  set "PYTHON=py"',
+            ")",
+            "%PYTHON% -m PyInstaller --version >nul 2>nul",
+            "if errorlevel 1 (",
+            "  echo PyInstaller is required to build this Windows executable.",
+            f"  echo Install it with: %PYTHON% -m pip install PyInstaller=={PYINSTALLER_VERSION}",
+            "  pause",
+            "  exit /b 1",
+            ")",
+            f'%PYTHON% -m PyInstaller --noconfirm --clean --onefile --windowed "--name={safe_name}" "{python_filename}"',
+            "if errorlevel 1 (",
+            "  echo Build failed. Read the error above.",
+            "  pause",
+            "  exit /b 1",
+            ")",
+            f'echo Build complete: dist\\{safe_name}.exe',
+            "pause",
+            "",
+        ]
+    )
+
+
+def export_windows_build_script(
+    python_filename: str,
+    path: str | os.PathLike[str],
+    app_name: str | None = None,
+) -> Path:
+    """Write the optional PyInstaller batch helper beside an exported .py file."""
+    destination = Path(path).expanduser().resolve()
+    if destination.suffix.lower() != ".bat":
+        raise ValueError("Windows build scripts must use the .bat extension")
+    script = generate_windows_build_script(python_filename, app_name)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_file.write(script)
+            temporary_path = Path(temporary_file.name)
+        temporary_path.replace(destination)
+    except OSError:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return destination
+
+
 def generate_python(canvas: CanvasDocument, window_title: str | None = None) -> str:
-    """Generate a runnable Tkinter program matching the selected canvas."""
+    """Generate runnable Tkinter code with metadata for safe visual re-import."""
     title = window_title or canvas.name
+    minimum_width = min(480, canvas.width)
+    minimum_height = min(320, canvas.height)
     lines = [
+        f"{PYSTRUCTOR_METADATA_PREFIX}{_generated_python_metadata(canvas)}",
         "import tkinter as tk",
         "",
         "",
         "def main() -> None:",
         "    root = tk.Tk()",
         f"    root.title({title!r})",
-        f"    root.geometry({f'{CANVAS_WIDTH}x{CANVAS_HEIGHT}'!r})",
+        f"    root.geometry({f'{canvas.width}x{canvas.height}'!r})",
         f"    root.configure(bg={canvas.background!r})",
-        "    root.minsize(480, 320)",
+        f"    root.minsize({minimum_width}, {minimum_height})",
         "    root.resizable(True, True)",
         "",
     ]
@@ -457,8 +660,13 @@ def save_project(project: Project, path: str | os.PathLike[str]) -> Path:
 
 
 def load_project(path: str | os.PathLike[str]) -> Project:
-    """Load and validate a saved Pystructor project."""
+    """Load a project JSON document or Pystructor-generated Python source."""
     source = Path(path).expanduser()
+    if source.suffix.lower() == ".py":
+        try:
+            return load_generated_python(source)
+        except (OSError, UnicodeError) as exc:
+            raise ProjectFormatError(f"Could not read Python export: {exc}") from exc
     try:
         with source.open("r", encoding="utf-8-sig") as project_file:
             data = json.load(project_file)

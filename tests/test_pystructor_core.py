@@ -8,8 +8,12 @@ from pystructor_core import (
     Element,
     Project,
     ProjectFormatError,
+    ProjectHistory,
     export_python,
+    export_windows_build_script,
     generate_python,
+    generate_windows_build_script,
+    import_generated_python,
     load_project,
     load_recent_files,
     remember_recent_file,
@@ -26,6 +30,38 @@ class ProjectModelTests(unittest.TestCase):
         self.assertEqual(project.active_canvas.name, "welcome.py")
         self.assertEqual(project.active_canvas.elements, [])
 
+    def test_canvas_dimensions_and_backward_compatible_defaults(self):
+        project = Project.new_file("welcome.py")
+        canvas = project.active_canvas
+        self.assertEqual((canvas.width, canvas.height), (840, 520))
+        element = canvas.add_element("text", "Keep coordinates")
+        element.x = 700
+        canvas.resize(1280, 720)
+        self.assertEqual((canvas.width, canvas.height), (1280, 720))
+        canvas.resize(480, 280)
+        self.assertEqual((element.x, element.y), (700, 64))
+        cropped_round_trip = Project.from_dict(project.to_dict())
+        self.assertEqual(cropped_round_trip.active_canvas.get_element(element.id).x, 700)
+        canvas.resize(1280, 720)
+        restored = Project.from_dict(project.to_dict())
+        self.assertEqual((restored.active_canvas.width, restored.active_canvas.height), (1280, 720))
+
+        legacy = Project.new_file("legacy.py").to_dict()
+        legacy["files"][0].pop("width")
+        legacy["files"][0].pop("height")
+        restored_legacy = Project.from_dict(legacy)
+        self.assertEqual((restored_legacy.active_canvas.width, restored_legacy.active_canvas.height), (840, 520))
+
+    def test_canvas_dimensions_are_validated_atomically(self):
+        canvas = CanvasDocument("main.py")
+        with self.assertRaisesRegex(ValueError, "canvas width"):
+            canvas.resize(100, 720)
+        self.assertEqual((canvas.width, canvas.height), (840, 520))
+        with self.assertRaisesRegex(ValueError, "canvas height"):
+            CanvasDocument("invalid.py", height=100)
+        with self.assertRaisesRegex(ValueError, "canvas width"):
+            CanvasDocument("invalid.py", width=3841)
+
     def test_project_can_add_and_select_multiple_files(self):
         project = Project.new_project("Demo", "main.py")
         second = project.add_file("settings.py")
@@ -40,6 +76,81 @@ class ProjectModelTests(unittest.TestCase):
         project = Project.new_file("main.py")
         with self.assertRaisesRegex(ValueError, "only be added to a project"):
             project.add_file("other.py")
+
+    def test_history_undo_and_redo_restore_project_snapshots(self):
+        project = Project.new_file("main.py")
+        history = ProjectHistory()
+        history.reset(project)
+        self.assertFalse(history.can_undo)
+        self.assertFalse(history.can_redo)
+
+        element = project.active_canvas.add_element("button", "Before")
+        element.x = 120
+        self.assertTrue(history.record(project))
+        element.text = "After"
+        element.x = 240
+        self.assertTrue(history.record(project))
+
+        undone = history.undo()
+        self.assertIsNotNone(undone)
+        self.assertEqual(undone.active_canvas.get_element(element.id).text, "Before")
+        self.assertEqual(undone.active_canvas.get_element(element.id).x, 120)
+        self.assertTrue(history.can_undo)
+        self.assertTrue(history.can_redo)
+
+        redone = history.redo()
+        self.assertIsNotNone(redone)
+        self.assertEqual(redone.active_canvas.get_element(element.id).text, "After")
+        self.assertEqual(redone.active_canvas.get_element(element.id).x, 240)
+        self.assertTrue(history.can_undo)
+        self.assertFalse(history.can_redo)
+
+    def test_history_new_edit_clears_redo_branch(self):
+        project = Project.new_file("main.py")
+        history = ProjectHistory()
+        history.reset(project)
+        project.active_canvas.add_element("text", "First")
+        history.record(project)
+        project.active_canvas.add_element("text", "Second")
+        history.record(project)
+
+        undone = history.undo()
+        self.assertEqual(len(undone.active_canvas.elements), 1)
+        undone.active_canvas.add_element("button", "Replacement")
+        self.assertTrue(history.record(undone))
+        self.assertFalse(history.can_redo)
+        self.assertEqual(len(history.undo().active_canvas.elements), 1)
+
+    def test_history_ignores_unchanged_snapshots_without_losing_redo(self):
+        project = Project.new_file("main.py")
+        history = ProjectHistory()
+        history.reset(project)
+        project.active_canvas.add_element("text", "One")
+        self.assertTrue(history.record(project))
+        undone = history.undo()
+        self.assertIsNotNone(undone)
+        self.assertFalse(history.record(undone))
+        self.assertTrue(history.can_redo)
+
+    def test_history_discards_oldest_entries_at_its_limit(self):
+        project = Project.new_file("main.py")
+        history = ProjectHistory(limit=2)
+        history.reset(project)
+        for index in range(3):
+            project.active_canvas.add_element("text", f"Item {index}")
+            self.assertTrue(history.record(project))
+
+        after_undo = history.undo()
+        self.assertEqual(len(after_undo.active_canvas.elements), 2)
+        after_second_undo = history.undo()
+        self.assertEqual(len(after_second_undo.active_canvas.elements), 1)
+        self.assertFalse(history.can_undo)
+
+    def test_history_limit_must_be_a_positive_integer(self):
+        for invalid_limit in (0, -1, True, 1.5):
+            with self.subTest(limit=invalid_limit):
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    ProjectHistory(limit=invalid_limit)
 
     def test_element_defaults_and_removal(self):
         canvas = CanvasDocument("main.py")
@@ -131,6 +242,45 @@ class ProjectModelTests(unittest.TestCase):
             compile(source, str(exported), "exec")
             with self.assertRaisesRegex(ValueError, r"\.py extension"):
                 export_python(canvas, Path(directory) / "app.txt")
+
+    def test_generated_python_can_be_imported_without_execution(self):
+        canvas = CanvasDocument("portrait.py", background="#ABCDEF", width=720, height=1280)
+        button = canvas.add_element("button", "Сохранить")
+        button.x = 111
+        button.y = 222
+        source = generate_python(canvas, "Portrait app")
+        compile(source, "portrait.py", "exec")
+        self.assertIn("# Pystructor-Document: ", source)
+        self.assertIn("root.geometry('720x1280')", source)
+
+        restored = import_generated_python(source + "\nraise RuntimeError('must not execute')\n")
+        self.assertEqual(restored.kind, "file")
+        self.assertEqual(restored.active_canvas.to_dict(), canvas.to_dict())
+        with self.assertRaisesRegex(ProjectFormatError, "Only Python files exported by Pystructor"):
+            import_generated_python("print('arbitrary Python')")
+
+    def test_windows_build_script_is_optional_and_safe(self):
+        script = generate_windows_build_script("main.py", "My Tk App")
+        self.assertIn("chcp 65001 >nul", script)
+        russian_script = generate_windows_build_script("Моё приложение.py", "Моё приложение")
+        self.assertIn('"--name=Моё приложение" "Моё приложение.py"', russian_script)
+        self.assertIn("%PYTHON% -m pip install PyInstaller==6.22.3", script)
+        self.assertIn('"--name=My Tk App" "main.py"', script)
+        self.assertIn("dist\\My Tk App.exe", script)
+        with self.assertRaisesRegex(ValueError, "local .py filename"):
+            generate_windows_build_script("../unsafe.py")
+        with self.assertRaisesRegex(ValueError, "Batch build names"):
+            generate_windows_build_script("main%PATH%.py")
+
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "main.py"
+            export_python(CanvasDocument("main.py"), source_path)
+            script_path = export_windows_build_script("main.py", Path(directory) / "main.bat")
+            self.assertTrue(script_path.is_file())
+            loaded = load_project(source_path)
+            self.assertEqual(loaded.active_canvas.width, 840)
+            with self.assertRaisesRegex(ValueError, r"\.bat extension"):
+                export_windows_build_script("main.py", Path(directory) / "main.txt")
 
     def test_generated_tkinter_code_compiles_and_contains_current_properties(self):
         canvas = CanvasDocument("main.py", background="#EEEEEE")
