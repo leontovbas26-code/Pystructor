@@ -73,6 +73,8 @@
 
       <div class="header-actions">
         <button id="openEditorButton" class="button button-quiet" type="button" title="Открыть файл проекта">Открыть</button>
+        <button id="undoButton" class="button button-quiet history-button" type="button" aria-label="Отменить действие" title="Отменить действие" disabled>↶</button>
+        <button id="redoButton" class="button button-quiet history-button" type="button" aria-label="Повторить действие" title="Повторить действие" disabled>↷</button>
         <button id="saveButton" class="button button-primary" type="button"><span aria-hidden="true">↓</span> Сохранить</button>
       </div>
     </header>
@@ -93,7 +95,8 @@
           <input id="canvasBackground" type="color" value="#ffffff" aria-label="Цвет фона холста">
           <span id="backgroundValue" class="color-value">#FFFFFF</span>
         </div>
-        <div class="canvas-size"><span class="size-icon">▧</span> Макет 840 × 520</div>
+        <button id="canvasSettingsButton" class="palette-button canvas-settings-button" type="button">⚙ Настроить размер холста</button>
+        <div id="canvasSizeLabel" class="canvas-size"><span class="size-icon">▧</span> Макет 840 × 520 px · масштабируется только предпросмотр</div>
         <p class="panel-help">На телефоне сдвигайте холст вбок. Чтобы переместить элемент, перетащите его пальцем.</p>
       </aside>
 
@@ -162,19 +165,21 @@
         </div>
         <div class="code-actions">
           <button id="exportCodeButton" class="button button-quiet" type="button">Экспортировать .py</button>
-          <button id="copyCodeButton" class="button button-primary" type="button">Скопировать всё</button>
+          <button id="buildExeOnlineButton" class="button button-primary" type="button">Собрать .exe онлайн</button>
+          <button id="exportBuildScriptButton" class="button button-quiet" type="button">Windows .bat</button>
+          <button id="copyCodeButton" class="button button-quiet" type="button">Скопировать всё</button>
         </div>
       </div>
       <div class="code-window">
         <pre><code id="codeOutput"></code></pre>
       </div>
-      <p class="code-footer">Настольный Pystructor сохраняет макет отдельно в файле .pystructor.</p>
+      <p class="code-footer">«Собрать .exe онлайн» запускает ограниченную Windows-сборку через GitHub Actions после вашего подтверждения публичной заявки. Макет и тексты элементов будут видны в GitHub — не отправляйте конфиденциальные данные. Готовый файл появится в комментарии к заявке. Локальная альтернатива — экспортировать .py + Windows .bat; произвольный Python-код не превращается обратно в макет.</p>
     </section>
 
     <div id="statusMessage" class="status-message" role="status" aria-live="polite">Готово</div>
   </main>
 
-  <input id="projectFileInput" class="visually-hidden" type="file" accept=".pystructor,.json,application/json">
+  <input id="projectFileInput" class="visually-hidden" type="file" accept=".pystructor,.json,.py,application/json,text/x-python">
 
   <dialog id="createDialog" class="dialog">
     <form id="createForm" class="dialog-card">
@@ -207,6 +212,58 @@
       <div class="dialog-actions">
         <button class="button button-quiet" type="button" data-close-dialog="addFileDialog">Отмена</button>
         <button class="button button-primary" type="submit">Добавить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="canvasSettingsDialog" class="dialog">
+    <form id="canvasSettingsForm" class="dialog-card canvas-settings-dialog">
+      <button class="dialog-close" type="button" data-close-dialog="canvasSettingsDialog" aria-label="Закрыть">×</button>
+      <span class="eyebrow">РАЗМЕР И ПРОПОРЦИИ</span>
+      <h2>Настройки холста</h2>
+      <p class="muted dialog-description">Размеры ниже — реальные пиксели макета. Предпросмотр масштабируется отдельно; уменьшение холста обрезает область, но не сдвигает элементы.</p>
+      <label class="dialog-field" for="canvasRatioPreset">Пресет пропорций
+        <select id="canvasRatioPreset">
+          <option value="custom">Настраиваемый</option>
+          <option value="16:9">16:9 · 960 × 540</option>
+          <option value="4:3">4:3 · 800 × 600</option>
+          <option value="1:1">1:1 · 800 × 800</option>
+        </select>
+      </label>
+      <label class="dialog-field" for="canvasOrientation">Ориентация
+        <select id="canvasOrientation">
+          <option value="landscape">Альбомная</option>
+          <option value="portrait">Книжная</option>
+        </select>
+      </label>
+      <div class="canvas-dimension-fields">
+        <label class="dialog-field" for="canvasWidthInput">Ширина · px
+          <input id="canvasWidthInput" type="number" min="240" max="3840" step="1" required>
+        </label>
+        <label class="dialog-field" for="canvasHeightInput">Высота · px
+          <input id="canvasHeightInput" type="number" min="240" max="3840" step="1" required>
+        </label>
+      </div>
+      <p class="muted canvas-settings-note">Допустимый диапазон: 240–3840 px для каждой стороны.</p>
+      <p id="canvasSettingsError" class="form-error" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" type="button" data-close-dialog="canvasSettingsDialog">Отмена</button>
+        <button class="button button-primary" type="submit">Применить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="onlineBuildDialog" class="dialog">
+    <form id="onlineBuildForm" class="dialog-card">
+      <button class="dialog-close" type="button" data-close-dialog="onlineBuildDialog" aria-label="Закрыть">×</button>
+      <span class="eyebrow">ОБЛАЧНАЯ WINDOWS-СБОРКА</span>
+      <h2>Публичная заявка на сборку</h2>
+      <p class="muted dialog-description">После подтверждения откроется форма GitHub. Отправьте её, чтобы запустить PyInstaller на Windows runner; ссылка на готовый .exe появится в комментарии к заявке.</p>
+      <p class="build-privacy-note"><strong>Важно:</strong> при переходе к форме GitHub в ней передаётся сжатый JSON макета; после отправки он станет содержимым публичной issue. Названия и тексты элементов будут видны другим. Не отправляйте личные или конфиденциальные данные. Для заявки и скачивания результата нужен аккаунт GitHub.</p>
+      <p class="muted dialog-description">Сборка принимает один холст (до 200 элементов). EXE выдаётся как artifact GitHub Actions на 7 дней; частота ограничена тремя сборками в час на пользователя.</p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" type="button" data-close-dialog="onlineBuildDialog">Отмена</button>
+        <button class="button button-primary" type="submit">Понятно, перейти к GitHub</button>
       </div>
     </form>
   </dialog>
