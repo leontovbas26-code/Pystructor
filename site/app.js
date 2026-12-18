@@ -14,6 +14,20 @@ const PYSTRUCTOR_METADATA_PREFIX = "# Pystructor-Document: ";
 const PYINSTALLER_VERSION = "6.22.3";
 const ONLINE_BUILD_ISSUE_URL = "https://github.com/leontovbas26-code/Pystructor/issues/new";
 const ONLINE_BUILD_MARKER = "<!-- pystructor-online-build:v1 -->";
+const ONLINE_BUILD_PASSWORD_MARKER_PREFIX = "<!-- pystructor-online-build-password:v1:";
+const ONLINE_BUILD_PASSWORD_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA7591YIvlS57MPm7uGMnW
+gdu0u/cJaaJGH29PPLlG5OPJucFt+PZFq7S1cS7dHP0J8H2O+4NcaSriyHd+wsKj
+V/FJ49dyHLrAKp0Hn+mOiHRZyXkgeL02kclUt0RsTJm1MW/LdbqX9O/e3CVATCFq
+mBdeiM0WgkP5WxwHzmk1ld+3NCZjWVl1nz8y+lvA4iER/Eeae5VIA3+Lofq3aT5/
+kCRrG1r+iidAJQ4Qfm/cKyf/L3UihsXkYwHR8FBOLD5aO8YIGMBymtnbnt8ehnmf
+YxFEwRjvrzjTa6/NYdhuB57S1fykwwA1G3RdlIVmu9N9XdFAVw/DQVsj1LqkOpvm
+oHNG2USjGggIkYZ45Zv5iNa+FtmJA0MVw/8MO4/F0j4l+RadYixHzvEBsG2irVWD
+prOwnOxZUMW+SWi0/GwuS71z3blM7N2HBOj4j1M0DwIz7oAJascmUJfJLcNJeXL7
+mcb1Q4sU49XHol3OFS/M1W1KzKuytJPtupBRR4SNSRYhAgMBAAE=
+-----END PUBLIC KEY-----`;
+const ONLINE_BUILD_PASSWORD_LENGTH = 24;
+const ONLINE_BUILD_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 const MAX_ONLINE_BUILD_ELEMENTS = 200;
 const MAX_ONLINE_BUILD_JSON_BYTES = 256_000;
 const MAX_ONLINE_BUILD_ISSUE_URL_LENGTH = 7_500;
@@ -42,6 +56,7 @@ let redoHistory = [];
 let currentHistorySnapshot = null;
 let lastHistoryGroup = null;
 let lastHistoryAt = 0;
+let onlineBuildPassword = "";
 
 function makeId() {
   if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
@@ -1039,6 +1054,92 @@ function base64UrlFromBytes(bytes) {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
+function generateOnlineBuildPassword() {
+  const cryptoApi = window.crypto;
+  if (!cryptoApi || typeof cryptoApi.getRandomValues !== "function") {
+    throw new Error("Этот браузер не может безопасно сгенерировать пароль. Откройте сайт в актуальном браузере по HTTPS.");
+  }
+
+  const alphabet = ONLINE_BUILD_PASSWORD_ALPHABET;
+  const byteLimit = 256 - (256 % alphabet.length);
+  let password = "";
+  const randomBytes = new Uint8Array(32);
+  while (password.length < ONLINE_BUILD_PASSWORD_LENGTH) {
+    cryptoApi.getRandomValues(randomBytes);
+    for (const byte of randomBytes) {
+      if (byte >= byteLimit) continue;
+      password += alphabet[byte % alphabet.length];
+      if (password.length === ONLINE_BUILD_PASSWORD_LENGTH) break;
+    }
+  }
+  return password;
+}
+
+async function encryptOnlineBuildPassword(password, publicKeyPem = ONLINE_BUILD_PASSWORD_PUBLIC_KEY) {
+  const cryptoApi = window.crypto;
+  if (!cryptoApi?.subtle || !password) {
+    throw new Error("Не удалось зашифровать пароль для GitHub Actions. Проверьте поддержку Web Crypto в браузере.");
+  }
+  const base64Key = String(publicKeyPem)
+    .replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s/g, "");
+  let keyBytes;
+  try {
+    keyBytes = Uint8Array.from(atob(base64Key), (character) => character.charCodeAt(0));
+  } catch {
+    throw new Error("Не удалось прочитать публичный ключ сборщика.");
+  }
+
+  try {
+    const publicKey = await cryptoApi.subtle.importKey(
+      "spki",
+      keyBytes,
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["encrypt"],
+    );
+    const encrypted = await cryptoApi.subtle.encrypt(
+      { name: "RSA-OAEP" },
+      publicKey,
+      new TextEncoder().encode(password),
+    );
+    return base64UrlFromBytes(new Uint8Array(encrypted));
+  } catch {
+    throw new Error("Не удалось зашифровать пароль для этой сборки. Закройте окно и попробуйте ещё раз.");
+  }
+}
+
+function clearOnlineBuildPassword() {
+  onlineBuildPassword = "";
+  $("onlineBuildPasswordInput").value = "";
+  $("onlineBuildPasswordSaved").checked = false;
+}
+
+async function copyOnlineBuildPassword() {
+  if (!onlineBuildPassword) return;
+  const status = $("onlineBuildPasswordStatus");
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(onlineBuildPassword);
+    } else {
+      const temporary = document.createElement("textarea");
+      temporary.value = onlineBuildPassword;
+      temporary.setAttribute("readonly", "");
+      temporary.style.position = "fixed";
+      temporary.style.opacity = "0";
+      document.body.append(temporary);
+      temporary.select();
+      const copied = document.execCommand("copy");
+      temporary.remove();
+      if (!copied) throw new Error("clipboard unavailable");
+    }
+    status.textContent = "Пароль скопирован. Сохраните его отдельно; восстановить забытый пароль нельзя.";
+  } catch {
+    $("onlineBuildPasswordInput").focus();
+    $("onlineBuildPasswordInput").select();
+    status.textContent = "Не удалось скопировать автоматически. Выделите пароль и скопируйте его вручную.";
+  }
+}
+
 function onlineBuildPayload() {
   if (!project) throw new Error("Сначала откройте или создайте макет.");
   const canvas = currentCanvas();
@@ -1085,18 +1186,22 @@ async function encodeOnlineBuildPayload(payload) {
   return { codec, encoded: base64UrlFromBytes(bytes) };
 }
 
-async function createOnlineBuildIssueUrl() {
+async function createOnlineBuildIssueUrl(publicKeyPem = ONLINE_BUILD_PASSWORD_PUBLIC_KEY) {
   const payload = onlineBuildPayload();
+  if (!onlineBuildPassword) throw new Error("Пароль архива не создан. Закройте окно и откройте сборку снова.");
   const { codec, encoded } = await encodeOnlineBuildPayload(payload);
+  const encryptedPassword = await encryptOnlineBuildPassword(onlineBuildPassword, publicKeyPem);
   const body = [
     "## Pystructor · онлайн-сборка Windows EXE",
     "",
-    "Сборка запускается на Windows runner GitHub Actions. После завершения ссылка на EXE появится в комментарии к этой заявке.",
+    "Сборка запускается на Windows runner GitHub Actions. После завершения ссылка на защищённый ZIP с EXE появится в комментарии к этой заявке.",
     "",
     "**Внимание:** issue публичная. Данные холста, включая текст элементов, будут видны в GitHub. Не отправляйте конфиденциальные сведения.",
+    "Пароль архива зашифрован публичным ключом сборщика и не публикуется в открытом виде.",
     "",
     ONLINE_BUILD_MARKER,
     `<!-- pystructor-online-build-payload:v1:${codec}:${encoded} -->`,
+    `${ONLINE_BUILD_PASSWORD_MARKER_PREFIX}${encryptedPassword} -->`,
     "",
   ].join("\n");
   const issueUrl = new URL(ONLINE_BUILD_ISSUE_URL);
@@ -1112,14 +1217,23 @@ function openOnlineBuildDialog() {
   if (!project) return;
   try {
     onlineBuildPayload();
+    onlineBuildPassword = generateOnlineBuildPassword();
+    $("onlineBuildPasswordInput").value = onlineBuildPassword;
+    $("onlineBuildPasswordStatus").textContent = "Скопируйте пароль и сохраните его отдельно: восстановить его нельзя.";
+    $("onlineBuildPasswordSaved").checked = false;
     openDialog($("onlineBuildDialog"));
   } catch (error) {
+    onlineBuildPassword = "";
     showStatus(error.message || "Этот макет нельзя собрать онлайн", 5000);
   }
 }
 
 async function startOnlineBuild(event) {
   event.preventDefault();
+  if (!onlineBuildPassword || !$("onlineBuildPasswordSaved").checked) {
+    $("onlineBuildPasswordStatus").textContent = "Сначала сохраните пароль и подтвердите это, чтобы продолжить.";
+    return;
+  }
   const submitButton = event.currentTarget.querySelector('button[type="submit"]');
   if (submitButton) submitButton.disabled = true;
   let buildTab = null;
@@ -1135,7 +1249,7 @@ async function startOnlineBuild(event) {
     const issueUrl = await createOnlineBuildIssueUrl();
     buildTab.location.href = issueUrl.href;
     closeDialog($("onlineBuildDialog"));
-    showStatus("Проверьте и отправьте публичную заявку GitHub. Ссылка на EXE появится в комментарии после сборки.", 6000);
+    showStatus("Проверьте и отправьте публичную заявку GitHub. Скачайте ZIP и распакуйте его сохранённым паролем.", 6000);
   } catch (error) {
     buildTab?.close?.();
     if (submitButton) submitButton.disabled = false;
@@ -1218,6 +1332,9 @@ function bindEvents() {
   $("exportCodeButton").addEventListener("click", exportPythonFile);
   $("exportBuildScriptButton").addEventListener("click", exportWindowsBuildScript);
   $("buildExeOnlineButton").addEventListener("click", openOnlineBuildDialog);
+  $("copyOnlineBuildPasswordButton").addEventListener("click", copyOnlineBuildPassword);
+  $("onlineBuildDialog").addEventListener("close", clearOnlineBuildPassword);
+  $("onlineBuildDialog").addEventListener("cancel", clearOnlineBuildPassword);
   $("onlineBuildForm").addEventListener("submit", startOnlineBuild);
   canvasSurface.addEventListener("click", (event) => {
     if (event.target === canvasSurface || event.target.classList.contains("canvas-empty")) selectElement(null);

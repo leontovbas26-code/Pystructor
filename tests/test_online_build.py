@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,23 +115,45 @@ class OnlineBuildRequestTests(unittest.TestCase):
                 self.assertEqual(cwd, Path.cwd())
                 self.assertEqual(env["PYTHONUTF8"], "1")
                 self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+                self.assertNotIn("PYSTRUCTOR_ARCHIVE_PASSWORD", env)
                 self.assertIsInstance(command, list)
                 self.assertIn("--name=Demo & Not A Command", command)
                 dist_dir = Path(command[command.index("--distpath") + 1])
                 dist_dir.mkdir(parents=True, exist_ok=True)
                 (dist_dir / "Demo & Not A Command.exe").write_bytes(b"MZ test")
 
-            with patch("pystructor_app.online_build.subprocess.run", side_effect=fake_pyinstaller) as run:
-                executable = build_from_issue_event(event_path, output_dir)
+            archive_password = "aB3cD5eF7gH8jK2mN4pQ6rSt"
+            with patch.dict(os.environ, {"PYSTRUCTOR_ARCHIVE_PASSWORD": archive_password}):
+                with patch("pystructor_app.online_build._run_pyinstaller", side_effect=fake_pyinstaller) as run:
+                    archive_path = build_from_issue_event(event_path, output_dir, archive_password)
 
-            self.assertTrue(executable.is_file())
-            self.assertEqual(executable.read_bytes(), b"MZ test")
+            self.assertTrue(archive_path.is_file())
+            self.assertEqual(archive_path.name, "Pystructor-EXE.zip")
+            self.assertFalse((archive_path.parent / "Demo & Not A Command.exe").exists())
+            import pyzipper
+
+            with pyzipper.AESZipFile(archive_path) as archive:
+                archive.setpassword(b"wrong-password")
+                with self.assertRaisesRegex(RuntimeError, "Bad password"):
+                    archive.read("Demo & Not A Command.exe")
+            with pyzipper.AESZipFile(archive_path) as archive:
+                self.assertEqual(archive.namelist(), ["Demo & Not A Command.exe"])
+                self.assertEqual(archive.getinfo("Demo & Not A Command.exe").wz_aes_strength, 3)
+                archive.setpassword(archive_password.encode("ascii"))
+                self.assertEqual(archive.read("Demo & Not A Command.exe"), b"MZ test")
             run.assert_called_once()
             source_path = output_dir / "source" / "app.py"
             source = source_path.read_text(encoding="utf-8")
             self.assertIn("__import__('os').system('echo unsafe')", source)
+            self.assertNotIn(archive_password, source)
             compile(source, str(source_path), "exec")
             self.assertFalse(run.call_args.kwargs.get("shell", False))
+
+    def test_archive_password_must_be_24_alphanumeric_characters(self):
+        for password in ("short", "a" * 23, "a" * 25, "a" * 23 + "!"):
+            with self.subTest(password=password):
+                with self.assertRaisesRegex(OnlineBuildRequestError, "24-character archive password"):
+                    build_from_issue_event(Path("missing-event.json"), Path("unused-output"), password)
 
     def test_oversized_issue_body_is_rejected_before_payload_parsing(self):
         with self.assertRaisesRegex(OnlineBuildRequestError, "issue body is too large"):

@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const nodeCrypto = require("node:crypto");
 const vm = require("node:vm");
 
 class FakeClassList {
@@ -91,12 +92,14 @@ const window = {
   clearTimeout() {},
   scrollTo() {},
   isSecureContext: false,
+  crypto: nodeCrypto.webcrypto,
 };
 const context = {
   document,
   window,
   localStorage,
   navigator: {},
+  crypto: nodeCrypto.webcrypto,
   console,
   TextEncoder,
   TextDecoder,
@@ -139,6 +142,10 @@ const appSource = sourceApp + `
   syncCanvasSettingsControls,
   applyCanvasSettings,
   createOnlineBuildIssueUrl,
+  generateOnlineBuildPassword,
+  encryptOnlineBuildPassword,
+  copyOnlineBuildPassword,
+  setOnlineBuildPassword(value) { onlineBuildPassword = value; },
   onlineBuildPayload,
   resetHistory,
   undoChange,
@@ -152,7 +159,10 @@ for (const [id, eventName] of [
   ["canvasSettingsButton", "click"],
   ["canvasSettingsForm", "submit"],
   ["buildExeOnlineButton", "click"],
+  ["copyOnlineBuildPasswordButton", "click"],
   ["onlineBuildForm", "submit"],
+  ["onlineBuildDialog", "close"],
+  ["onlineBuildDialog", "cancel"],
   ["exportBuildScriptButton", "click"],
 ]) {
   assert.ok(api.element(id).listeners[eventName]?.length, `#${id} should have a ${eventName} handler`);
@@ -245,12 +255,40 @@ assert.throws(() => api.generateWindowsBuildScript("screen%PATH%.py", "screen"),
   assert.equal(onlinePayload.canvas.width, 600);
   assert.equal(onlinePayload.canvas.elements.length, 1);
 
-  const issueUrl = new URL(String(await api.createOnlineBuildIssueUrl()));
+  const onlinePassword = api.generateOnlineBuildPassword();
+  assert.match(onlinePassword, /^[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789]{24}$/);
+  api.setOnlineBuildPassword(onlinePassword);
+  api.element("onlineBuildPasswordInput").value = onlinePassword;
+  await api.copyOnlineBuildPassword();
+  assert.match(api.element("onlineBuildPasswordStatus").textContent, /Пароль скопирован/);
+
+  const testKeys = nodeCrypto.generateKeyPairSync("rsa", {
+    modulusLength: 3072,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const embeddedCiphertext = await api.encryptOnlineBuildPassword(onlinePassword);
+  assert.match(embeddedCiphertext, /^[A-Za-z0-9_-]{512}$/, "the embedded 3072-bit key encrypts with RSA-OAEP");
+  const issueUrl = new URL(String(await api.createOnlineBuildIssueUrl(testKeys.publicKey)));
   assert.equal(issueUrl.origin, "https://github.com");
   assert.equal(issueUrl.pathname, "/leontovbas26-code/Pystructor/issues/new");
   assert.ok(issueUrl.href.length <= 7500, "build request fits GitHub's prefilled issue URL limit");
-  assert.match(issueUrl.searchParams.get("body"), /issue публичная/i);
-  const payloadMatch = issueUrl.searchParams.get("body").match(/<!-- pystructor-online-build-payload:v1:(raw|gzip):([A-Za-z0-9_-]+) -->/);
+  const issueBody = issueUrl.searchParams.get("body");
+  assert.match(issueBody, /issue публичная/i);
+  assert.match(issueBody, /Пароль архива зашифрован/i);
+  assert.doesNotMatch(issueBody, new RegExp(onlinePassword), "plaintext password must not be present in the public issue");
+  const encryptedPasswordMatch = issueBody.match(/<!-- pystructor-online-build-password:v1:([A-Za-z0-9_-]+) -->/);
+  assert.ok(encryptedPasswordMatch, "issue body contains one encrypted password marker");
+  const decryptedPassword = nodeCrypto.privateDecrypt(
+    {
+      key: testKeys.privateKey,
+      padding: nodeCrypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha256",
+    },
+    Buffer.from(encryptedPasswordMatch[1], "base64url"),
+  ).toString("utf8");
+  assert.equal(decryptedPassword, onlinePassword, "the issue marker decrypts using the matching private key");
+  const payloadMatch = issueBody.match(/<!-- pystructor-online-build-payload:v1:(raw|gzip):([A-Za-z0-9_-]+) -->/);
   assert.ok(payloadMatch, "issue body contains the versioned build payload marker");
   const packed = Buffer.from(payloadMatch[2], "base64url");
   const plain = payloadMatch[1] === "gzip" ? require("node:zlib").gunzipSync(packed) : packed;
@@ -271,7 +309,7 @@ assert.throws(() => api.generateWindowsBuildScript("screen%PATH%.py", "screen"),
     font_size: 16,
   }));
   api.setProject(oversized);
-  await assert.rejects(api.createOnlineBuildIssueUrl(), /поддерживает до 200 элементов/);
+  await assert.rejects(api.createOnlineBuildIssueUrl(testKeys.publicKey), /поддерживает до 200 элементов/);
 
   const tooLargeForUrl = api.createProject("file", "large.py", "large.py");
   tooLargeForUrl.files[0].elements = Array.from({ length: 5 }, (_, index) => ({
@@ -285,9 +323,12 @@ assert.throws(() => api.generateWindowsBuildScript("screen%PATH%.py", "screen"),
     font_size: 16,
   }));
   api.setProject(tooLargeForUrl);
-  await assert.rejects(api.createOnlineBuildIssueUrl(), /не помещается в форму GitHub/);
+  await assert.rejects(api.createOnlineBuildIssueUrl(testKeys.publicKey), /не помещается в форму GitHub/);
   api.setProject(project);
-  console.log("Web model smoke tests passed: legacy sizing, editable Python round-trip, canvas undo/redo, Windows helper, and safe GitHub Actions build request.");
+  api.element("onlineBuildDialog").listeners.close[0]();
+  assert.equal(api.element("onlineBuildPasswordInput").value, "", "closing the dialog clears the displayed password");
+  assert.equal(api.element("onlineBuildPasswordSaved").checked, false);
+  console.log("Web model smoke tests passed: canvas editing, AES-256 ZIP password generation/copying, RSA-OAEP issue encryption, and safe GitHub Actions build request.");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
