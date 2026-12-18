@@ -1,0 +1,3 @@
+# ZIP-AES-256 encryption for online Windows build artifacts.
+pyzipper==0.4.0
+pycryptodomex==3.24.2

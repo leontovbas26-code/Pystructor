@@ -7,7 +7,7 @@
   <meta name="description" content="Pystructor — визуальный конструктор интерфейсов с генерацией Python-кода.">
   <title>Pystructor — веб-конструктор</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js?v=2" defer></script>
+  <script src="app.js?v=4" defer></script>
 </head>
 <body>
   <main id="homeView" class="home-view">
@@ -173,7 +173,7 @@
       <div class="code-window">
         <pre><code id="codeOutput"></code></pre>
       </div>
-      <p class="code-footer">«Собрать .exe онлайн» запускает ограниченную Windows-сборку через GitHub Actions после вашего подтверждения публичной заявки. Макет и тексты элементов будут видны в GitHub — не отправляйте конфиденциальные данные. Готовый файл появится в комментарии к заявке. Локальная альтернатива — экспортировать .py + Windows .bat; произвольный Python-код не превращается обратно в макет.</p>
+      <p class="code-footer">«Собрать .exe онлайн» запускает ограниченную Windows-сборку через GitHub Actions после вашего подтверждения публичной заявки. Макет и тексты элементов будут видны в GitHub — не отправляйте конфиденциальные данные. Примерно через час issue закроется, а её заголовок и описание с макетом будут заменены нейтральным текстом; комментарий со ссылкой на artifact с защищённым ZIP останется. Скачайте artifact, извлеките Pystructor-EXE.zip и распакуйте его сохранённым паролем в 7-Zip. GitHub может сохранять историю изменений и журналы Actions. Локальная альтернатива — экспортировать .py + Windows .bat; произвольный Python-код не превращается обратно в макет.</p>
     </section>
 
     <div id="statusMessage" class="status-message" role="status" aria-live="polite">Готово</div>
@@ -258,9 +258,18 @@
       <button class="dialog-close" type="button" data-close-dialog="onlineBuildDialog" aria-label="Закрыть">×</button>
       <span class="eyebrow">ОБЛАЧНАЯ WINDOWS-СБОРКА</span>
       <h2>Публичная заявка на сборку</h2>
-      <p class="muted dialog-description">После подтверждения откроется форма GitHub. Отправьте её, чтобы запустить PyInstaller на Windows runner; ссылка на готовый .exe появится в комментарии к заявке.</p>
-      <p class="build-privacy-note"><strong>Важно:</strong> при переходе к форме GitHub в ней передаётся сжатый JSON макета; после отправки он станет содержимым публичной issue. Названия и тексты элементов будут видны другим. Не отправляйте личные или конфиденциальные данные. Для заявки и скачивания результата нужен аккаунт GitHub.</p>
-      <p class="muted dialog-description">Сборка принимает один холст (до 200 элементов). EXE выдаётся как artifact GitHub Actions на 7 дней; частота ограничена тремя сборками в час на пользователя.</p>
+      <p class="muted dialog-description">Сначала скопируйте и сохраните показанный пароль. После подтверждения откроется форма GitHub: отправьте её, чтобы запустить PyInstaller на Windows runner; ссылка на artifact с защищённым ZIP появится в комментарии к заявке.</p>
+      <p class="build-privacy-note"><strong>Важно:</strong> при переходе к форме GitHub в ней передаётся сжатый JSON макета; после отправки он станет содержимым публичной issue. Названия и тексты элементов будут видны другим. Не отправляйте личные или конфиденциальные данные. Пароль архива будет передан в зашифрованном виде, а не открытым текстом. Для заявки и скачивания результата нужен аккаунт GitHub.</p>
+      <div class="build-password-panel">
+        <label class="field-label" for="onlineBuildPasswordInput">Пароль для распаковки EXE</label>
+        <div class="build-password-row">
+          <input id="onlineBuildPasswordInput" type="text" readonly autocomplete="off" spellcheck="false" aria-label="Сгенерированный пароль для архива">
+          <button id="copyOnlineBuildPasswordButton" class="button button-quiet" type="button">Скопировать</button>
+        </div>
+        <p id="onlineBuildPasswordStatus" class="muted build-password-status" aria-live="polite"></p>
+        <label class="build-password-confirm"><input id="onlineBuildPasswordSaved" type="checkbox" required><span>Я сохранил пароль. Если потеряю его, восстановить архив будет нельзя.</span></label>
+      </div>
+      <p class="muted dialog-description">Сборка принимает один холст (до 200 элементов). EXE будет внутри AES-256 ZIP; для распаковки Windows рекомендуем 7-Zip. Примерно через час issue закроется, а её заголовок и описание с макетом заменятся нейтральным текстом; комментарий со ссылкой останется. Artifact хранится 7 дней. GitHub может сохранять историю изменений и журналы Actions; частота ограничена тремя сборками в час.</p>
       <div class="dialog-actions">
         <button class="button button-quiet" type="button" data-close-dialog="onlineBuildDialog">Отмена</button>
         <button class="button button-primary" type="submit">Понятно, перейти к GitHub</button>

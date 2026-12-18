@@ -22,6 +22,10 @@ from typing import Any
 
 from pystructor_core import CanvasDocument, generate_python, validate_name
 
+# Keep the build invocation isolated so tests can mock PyInstaller without
+# intercepting subprocesses used internally by Cryptodome's platform probe.
+_run_pyinstaller = subprocess.run
+
 BUILD_REQUEST_MARKER = "<!-- pystructor-online-build:v1 -->"
 PAYLOAD_RE = re.compile(
     r"<!-- pystructor-online-build-payload:v1:(raw|gzip):([A-Za-z0-9_-]+) -->"
@@ -31,6 +35,8 @@ MAX_ENCODED_PAYLOAD_CHARS = 16_000
 MAX_COMPRESSED_PAYLOAD_BYTES = 12_000
 MAX_PROJECT_JSON_BYTES = 256_000
 MAX_ONLINE_BUILD_ELEMENTS = 200
+ARCHIVE_PASSWORD_RE = re.compile(r"[A-Za-z0-9]{24}\Z")
+ENCRYPTED_ARCHIVE_NAME = "Pystructor-EXE.zip"
 
 
 class OnlineBuildRequestError(ValueError):
@@ -133,8 +139,13 @@ def parse_online_build_issue_body(body: str) -> OnlineBuildRequest:
     return OnlineBuildRequest(canvas, application_name, window_title)
 
 
-def build_from_issue_event(event_path: Path, output_dir: Path) -> Path:
-    """Validate one GitHub issue event, generate its app, and build a Windows EXE."""
+def build_from_issue_event(
+    event_path: Path, output_dir: Path, archive_password: str | None = None
+) -> Path:
+    """Build a validated Windows EXE and return its AES-256 encrypted ZIP."""
+    if not isinstance(archive_password, str) or not ARCHIVE_PASSWORD_RE.fullmatch(archive_password):
+        raise OnlineBuildRequestError("A valid 24-character archive password is required.")
+
     try:
         event = json.loads(event_path.read_text(encoding="utf-8"))
         body = event["issue"]["body"]
@@ -175,17 +186,40 @@ def build_from_issue_event(event_path: Path, output_dir: Path) -> Path:
         str(source_path),
     ]
     build_environment = os.environ.copy()
+    # The archive password is only needed by this process, not PyInstaller or
+    # any hooks it launches. Do not pass it to the build subprocess.
+    build_environment.pop("PYSTRUCTOR_ARCHIVE_PASSWORD", None)
     # GitHub's Windows runner may use a legacy code page such as cp1252 for
     # subprocess output. PyInstaller logs the Unicode application name and
     # paths, so force UTF-8 to avoid a UnicodeEncodeError during the build.
     build_environment["PYTHONUTF8"] = "1"
     build_environment["PYTHONIOENCODING"] = "utf-8"
-    subprocess.run(command, cwd=Path.cwd(), check=True, env=build_environment)
+    _run_pyinstaller(command, cwd=Path.cwd(), check=True, env=build_environment)
 
     executable = dist_dir / f"{request.application_name}.exe"
     if not executable.is_file():
         raise RuntimeError("PyInstaller completed without producing the expected Windows executable.")
-    return executable
+
+    try:
+        import pyzipper
+    except ImportError as exc:
+        raise RuntimeError("The pinned pyzipper dependency is required to encrypt the EXE archive.") from exc
+
+    archive_path = dist_dir / ENCRYPTED_ARCHIVE_NAME
+    password_bytes = archive_password.encode("ascii")
+    with pyzipper.AESZipFile(
+        archive_path,
+        mode="w",
+        compression=pyzipper.ZIP_DEFLATED,
+        encryption=pyzipper.WZ_AES,
+    ) as archive:
+        archive.setpassword(password_bytes)
+        archive.setencryption(pyzipper.WZ_AES, nbits=256)
+        archive.write(executable, arcname=executable.name)
+    if not archive_path.is_file():
+        raise RuntimeError("The encrypted EXE archive was not created.")
+    executable.unlink()
+    return archive_path
 
 
 def main() -> int:
@@ -193,14 +227,18 @@ def main() -> int:
     parser.add_argument("--event-file", required=True, type=Path, help="GitHub issue event JSON file")
     parser.add_argument("--output-dir", required=True, type=Path, help="Temporary build output directory")
     arguments = parser.parse_args()
+    archive_password = os.environ.get("PYSTRUCTOR_ARCHIVE_PASSWORD")
+    if not archive_password:
+        print("The encrypted archive password was not supplied by the workflow.", file=sys.stderr)
+        return 1
 
     try:
-        executable = build_from_issue_event(arguments.event_file, arguments.output_dir)
+        archive = build_from_issue_event(arguments.event_file, arguments.output_dir, archive_password)
     except (OnlineBuildRequestError, subprocess.CalledProcessError, OSError, RuntimeError) as exc:
         print(f"Online build failed: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Built Windows executable: {executable}")
+    print(f"Built password-protected Windows EXE archive: {archive}")
     return 0
 
 
