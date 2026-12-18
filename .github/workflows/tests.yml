@@ -48,3 +48,6 @@ jobs:
 
       - name: Run online build password encryption smoke tests
         run: node tests/test_online_build_password.js
+
+      - name: Test global online-build quota
+        run: node --test tests/test_online_build_quota.js

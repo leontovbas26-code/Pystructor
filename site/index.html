@@ -269,7 +269,7 @@
         <p id="onlineBuildPasswordStatus" class="muted build-password-status" aria-live="polite"></p>
         <label class="build-password-confirm"><input id="onlineBuildPasswordSaved" type="checkbox" required><span>Я сохранил пароль. Если потеряю его, восстановить архив будет нельзя.</span></label>
       </div>
-      <p class="muted dialog-description">Сборка принимает один холст (до 200 элементов). EXE будет внутри AES-256 ZIP; для распаковки Windows рекомендуем 7-Zip. Примерно через час issue закроется, а её заголовок и описание с макетом заменятся нейтральным текстом; комментарий со ссылкой останется. Artifact хранится 7 дней. GitHub может сохранять историю изменений и журналы Actions; частота ограничена тремя сборками в час.</p>
+      <p class="muted dialog-description">Сборка принимает один холст (до 200 элементов). EXE будет внутри AES-256 ZIP; для распаковки Windows рекомендуем 7-Zip. Примерно через час issue закроется, а её заголовок и описание с макетом заменятся нейтральным текстом; комментарий со ссылкой останется. Artifact хранится 7 дней. GitHub может сохранять историю изменений и журналы Actions. Для каждого аккаунта GitHub действует отдельная квота: не более 10 заявок на онлайн-сборку за скользящий час. В квоту входят все заявки этого аккаунта в окне, включая отклонённые сверх лимита; такие запросы не запускают Windows runner. GitHub Actions также может поставить сборки в очередь при высокой нагрузке.</p>
       <div class="dialog-actions">
         <button class="button button-quiet" type="button" data-close-dialog="onlineBuildDialog">Отмена</button>
         <button class="button button-primary" type="submit">Понятно, перейти к GitHub</button>
