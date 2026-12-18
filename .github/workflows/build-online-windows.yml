@@ -14,54 +14,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-quota:
+  check-account-quota:
     if: contains(github.event.issue.body, '<!-- pystructor-online-build:v1 -->')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
       allowed: ${{ steps.limit.outputs.allowed }}
     steps:
-      - name: Enforce per-user build quota
+      - name: Check out quota-check logic
+        uses: actions/checkout@v7.0.1
+
+      - name: Enforce per-account hourly build limit
         id: limit
         uses: actions/github-script@v9.0.0
         with:
           script: |
-            const marker = '<!-- pystructor-online-build:v1 -->';
-            const cutoff = Date.now() - 60 * 60 * 1000;
-            const currentIssue = context.payload.issue;
-            const response = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              creator: context.actor,
-              state: 'all',
-              since: new Date(cutoff).toISOString(),
-              sort: 'created',
-              direction: 'desc',
-              per_page: 100,
-            });
-            const requests = response.data.filter((issue) =>
-              !issue.pull_request &&
-              issue.user?.login?.toLowerCase() === context.actor.toLowerCase() &&
-              issue.body?.includes(marker) &&
-              Date.parse(issue.created_at) >= cutoff
-            );
-            if (!requests.some((issue) => issue.number === currentIssue.number)) {
-              requests.push(currentIssue);
-            }
-            const allowed = requests.length <= 3;
-            core.setOutput('allowed', String(allowed));
-            if (!allowed) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: currentIssue.number,
-                body: '⏳ Лимит онлайн-сборки: не более трёх запросов в час на аккаунт GitHub. Windows runner не запускался; попробуйте позже.',
-              });
-            }
+            const { runPerAccountBuildQuotaCheck } = require('./scripts/online-build-quota.js');
+            await runPerAccountBuildQuotaCheck({ github, context, core });
 
   build:
-    needs: check-quota
-    if: needs.check-quota.outputs.allowed == 'true'
+    needs: check-account-quota
+    if: needs.check-account-quota.outputs.allowed == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
